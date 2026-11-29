@@ -59,7 +59,12 @@ try {
  if (!['login', 'projects', 'check', 'create', 'review', 'deploy'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
  if (command === 'login') {
   const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:'OpenDeploy AI Agent'}) });
-  console.log(`Откройте ${data.verification_uri} и введите код ${data.user_code}`);
+  console.log(`Подключение OpenDeploy:
+1. Откройте ${data.verification_uri}.
+2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. При регистрации может понадобиться отдельный код из письма.
+3. После входа снова откройте ${data.verification_uri}.
+4. На странице подключения введите код ${data.user_code} и нажмите «Проверить код», затем подтвердите подключение.
+Код подключения вводится на странице подключения, а не в форме входа. Пароль и коды не отправляйте в чат.`);
   const deadline = Date.now() + data.expires_in*1000;
   while (Date.now() < deadline) {
    await new Promise(resolve => setTimeout(resolve, Math.max(5, data.interval)*1000));
