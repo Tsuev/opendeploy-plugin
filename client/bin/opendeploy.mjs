@@ -76,7 +76,7 @@ try {
  if (command === 'review') {
   if (args.length !== 1) throw new Error('Используйте review <папка сборки>.');
   const report = await reviewSiteContent(path.resolve(args[0]));
-  console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте смысл всех страниц, изображений, видео и других файлов. При запретном или сомнительном содержимом остановите публикацию.'}, null, 2));
+  console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте доступные тексты, разметку и контекст файлов. При признаках запрещённого содержимого остановите публикацию.'}, null, 2));
   process.exit(0);
  }
  if (command === 'deploy') {
