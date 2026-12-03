@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 VERSION = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["version"]
 OUTPUT = ROOT / "dist" / f"opendeploy-{VERSION}.zip"
 FILES = [
@@ -18,6 +18,8 @@ FILES = [
     "skills/opendeploy/references/agent-client.md",
     "client/bin/opendeploy.mjs",
     "client/bin/content-policy.mjs",
+    "client/bin/project-metadata.mjs",
+    "skills/opendeploy/references/project-metadata.md",
     "client/package.json",
     "client/package-lock.json",
 ]

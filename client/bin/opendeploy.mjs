@@ -6,6 +6,7 @@ import { tmpdir, homedir } from 'node:os';
 import path from 'node:path';
 import yazl from 'yazl';
 import { createHash, randomUUID } from 'node:crypto';
+import { normalizeMetadata } from './project-metadata.mjs';
 import { reviewSiteContent } from './content-policy.mjs';
 
 const api = (process.env.OPENDEPLOY_API || 'https://app.opendeploy.ru').replace(/\/$/, '');
@@ -52,8 +53,23 @@ async function zipDirectory(source, dest) {
 }
 const [command, ...args] = process.argv.slice(2);
 try {
+ let metadata;
+ const metadataIndex = args.indexOf('--metadata');
+ if (metadataIndex !== -1) {
+  if (!['create','deploy'].includes(command) || metadataIndex !== args.length-2 || !args[metadataIndex+1]) throw new Error('Используйте --metadata <JSON-файл> последним параметром create или deploy.');
+  const file = args.splice(metadataIndex,2)[1];
+  const input = JSON.parse(await readFile(path.resolve(file),'utf8'));
+  metadata = normalizeMetadata(input);
+  if (!Object.hasOwn(metadata,'category') || !Object.hasOwn(metadata,'tags')) throw new Error('Укажите category и tags в файле метаданных.');
+ }
+ if (command === 'validate-metadata') {
+  if (args.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
+  const data = normalizeMetadata(JSON.parse(await readFile(path.resolve(args[0]),'utf8')));
+  if (!Object.hasOwn(data,'category') || !Object.hasOwn(data,'tags')) throw new Error('Укажите category и tags.');
+  console.log(JSON.stringify(data,null,2)); process.exit(0);
+ }
  if (!command || ['help', '--help', '-h'].includes(command)) {
-  console.log('Команды: login, projects, check <поддомен>, create <название>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed.');
+  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--metadata <JSON-файл>].');
   process.exit(0);
  }
  if (!['login', 'projects', 'check', 'create', 'review', 'deploy'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
@@ -87,13 +103,13 @@ try {
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
  else if (command === 'check') { if (!args[0]) throw new Error('Укажите желаемый поддомен.'); console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(args[0])}`, { headers }), null, 2)); }
- else if (command === 'create') { if (!args[0]) throw new Error('Укажите название сайта.'); console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:args.join(' ')}) }), null, 2)); }
+ else if (command === 'create') { if (!args[0]) throw new Error('Укажите название сайта.'); console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:args.join(' '),...metadata}) }), null, 2)); }
  else if (command === 'deploy') {
   const [id, slug, folder] = args;
   const archive = path.join(tmpdir(), `opendeploy-${randomUUID()}.zip`);
   try {
    await zipDirectory(path.resolve(folder), archive);
-   const form = new FormData(); form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
+   const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
    const result = await call(`/v1/agent/projects/${encodeURIComponent(id)}/deploy`, { method:'POST', headers, body:form });
    if (result.status === 'ready_to_verify') {
     try { const check = await fetch(result.url, { signal:AbortSignal.timeout(10000), redirect:'manual' }); result.availability = check.ok ? 'reachable' : 'unverified'; }
@@ -101,5 +117,5 @@ try {
    }
    console.log(JSON.stringify(result,null,2));
   } finally { await unlink(archive).catch(()=>{}); }
- } else throw new Error('Команды: login, projects, check <поддомен>, create <название>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed.');
+ } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--metadata <JSON-файл>].');
 } catch (e) { console.error(e.message); process.exitCode=1; }
