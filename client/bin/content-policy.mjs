@@ -3,11 +3,14 @@ import path from 'node:path';
 
 const textExtensions = new Set(['.html', '.htm', '.txt', '.md', '.json', '.svg', '.js', '.mjs', '.css', '.xml']);
 const mediaExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.pdf']);
+// JS \b only understands ASCII letters, so Cyrillic terms use explicit
+// Unicode word boundaries to avoid matches inside ordinary words
+// (e.g. «порн» in «упорно», «оруж» in «сооружение», «героин» in «героиня»).
 const rules = [
-  {name: 'контент для взрослых', pattern: /порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|18\s*\+/iu},
-  {name: 'оружие и взрывчатые вещества', pattern: /оруж|пистолет|боеприпас|взрывчат|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b/iu},
-  {name: 'наркотики', pattern: /наркотик|кокаин|героин|метамфетамин|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b/iu},
-  {name: 'мошенничество и вредоносные действия', pattern: /фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b/iu},
+  {name: 'контент для взрослых', pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)/iu},
+  {name: 'оружие и взрывчатые вещества', pattern: /(?<![\p{L}\p{N}])(?:оруж|пистолет|боеприпас|взрывчат)|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b/iu},
+  {name: 'наркотики', pattern: /(?<![\p{L}\p{N}])(?:наркотик|кокаин|метамфетамин|героин(?:ом|[ау]|ов\p{L}*)?(?![\p{L}\p{N}]))|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b/iu},
+  {name: 'мошенничество и вредоносные действия', pattern: /(?<![\p{L}\p{N}])(?:фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ)|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b/iu},
 ];
 
 const stop = (reason, file) => {

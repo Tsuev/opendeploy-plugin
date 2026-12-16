@@ -23,10 +23,27 @@ test('allows an ordinary static site for agent review', async () => {
   } finally { await rm(folder, {recursive:true, force:true}); }
 });
 
+test('does not match banned stems inside ordinary Russian words', async () => {
+  const folder = await site([
+    '<h1>Мидад</h1>',
+    '<p>Он упорно шёл вперёд, упорный труд и упорными усилиями.</p>',
+    '<p>Бесспорный успех и опорный конспект; сооружение построено.</p>',
+    '<p>Героиня книги и 18 + 5 = 23.</p>',
+    '<p>Он упорно изучал перевод Корана.</p>',
+  ].join(''));
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'const text = "упорно упорными бесспорный опорный сооружение героиня";');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
 for (const [category, content] of [
   ['контент для взрослых', '<h1>Порно видео</h1>'],
+  ['контент для взрослых', '<p>Порнография и эротика</p>'],
   ['оружие', '<h1>Купить оружие</h1>'],
+  ['оружие', '<p>Взрывчатка и боеприпасы</p>'],
   ['наркотики', '<h1>Продажа наркотиков</h1>'],
+  ['наркотики', '<p>Героин и кокаин</p>'],
   ['фишинг', '<h1>Phishing portal</h1>'],
 ]) {
   test(`stops ${category} before upload`, async () => {
