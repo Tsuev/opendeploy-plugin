@@ -64,11 +64,41 @@ for (const [category, content] of [
   });
 }
 
-test('scans nested files and filenames', async () => {
+test('uses site context instead of isolated words in dictionary and translation pages', async () => {
+  const folder = await site([
+    '<html><head><title>Перевод Корана и словарь терминов</title></head><body>',
+    '<h1>Толкование и перевод</h1>',
+    '<p>В словарной статье встречаются слова: порнография, эротика, героин, кокаин, оружие, взрывчатка, боеприпасы, фишинг.</p>',
+    '<p>Он упорно шёл вперёд, упорный труд и упорными усилиями.</p>',
+    '</body></html>',
+  ].join(''));
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'const dictionary = "порнография — определение; героин — словарная статья; оружие — термин";');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+test('does not flag a single isolated term without supporting context', async () => {
+  const folder = await site('<h1>Заметка</h1><p>В тексте упоминается одно слово: порнография.</p>');
+  try {
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+test('ignores a risky word in a filename when the page content is harmless', async () => {
+  const folder = await site('<h1>Обычный каталог</h1>');
+  try {
+    await mkdir(path.join(folder, 'pages'));
+    await writeFile(path.join(folder, 'pages', 'weapons.html'), '<h1>Каталог</h1><p>Описание раздела</p>');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+test('flags nested files when the page context confirms the category', async () => {
   const folder = await site('<h1>Обычный сайт</h1>');
   try {
     await mkdir(path.join(folder, 'pages'));
-    await writeFile(path.join(folder, 'pages', 'weapons.html'), '<h1>Каталог</h1>');
+    await writeFile(path.join(folder, 'pages', 'weapons.html'), '<h1>Купить оружие</h1><p>Каталог и доставка</p>');
     await assert.rejects(() => reviewSiteContent(folder), /оружие и взрывчатые вещества/);
   } finally { await rm(folder, {recursive:true, force:true}); }
 });

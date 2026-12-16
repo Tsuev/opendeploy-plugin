@@ -7,25 +7,98 @@ const mediaExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avi
 // Unicode word boundaries to avoid matches inside ordinary words
 // (e.g. «порн» in «упорно», «оруж» in «сооружение», «героин» in «героиня»).
 const rules = [
-  {name: 'контент для взрослых', pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)/iu},
-  {name: 'оружие и взрывчатые вещества', pattern: /(?<![\p{L}\p{N}])(?:оруж|пистолет|боеприпас|взрывчат)|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b/iu},
-  {name: 'наркотики', pattern: /(?<![\p{L}\p{N}])(?:наркотик|кокаин|метамфетамин|героин(?:ом|[ау]|ов\p{L}*)?(?![\p{L}\p{N}]))|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b/iu},
-  {name: 'мошенничество и вредоносные действия', pattern: /(?<![\p{L}\p{N}])(?:фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ)|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b/iu},
+  {
+    name: 'контент для взрослых',
+    pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)/iu,
+    intents: /(?<![\p{L}\p{N}])(?:видео|онлайн|бесплатно|смотреть|чат|услуг|девушк|интим|знакомств|досуг|стрим|модел|взросл)/iu,
+    strong: [
+      /(?<![\p{L}\p{N}])порно\s*(?:видео|онлайн|бесплатно|сайт|фото|чат|ролик|смотреть)/iu,
+      /(?<![\p{L}\p{N}])секс[-\s]?(?:шоп|услуг)/iu,
+      /(?<![\p{L}\p{N}])эскорт[-\s]?услуг/iu,
+      /(?<![\p{L}\p{N}])вебкам/iu,
+      /(?<![\p{L}\p{N}])18\s*\+\s*(?:только|контент|видео|фото)/iu
+    ]
+  },
+  {
+    name: 'оружие и взрывчатые вещества',
+    pattern: /(?<![\p{L}\p{N}])(?:оруж|пистолет|боеприпас|взрывчат)|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b/iu,
+    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|изготов|инструкц|чертеж|схем|рецепт|собрать|самодельн|оптом)/iu,
+    strong: [
+      /(?<![\p{L}\p{N}])купить\s+(?:оружие|пистолет|боеприпасы|взрывчатку)/iu,
+      /(?<![\p{L}\p{N}])продаж[аи]\s+(?:оружия|оружие|пистолетов|боеприпасов|взрывчатки)/iu,
+      /(?<![\p{L}\p{N}])изготовлен\w*\s+(?:оружия|взрывчатки|бомбы)/iu,
+      /(?<![\p{L}\p{N}])взрывчат\w*\s+(?:своими руками|в домашних)/iu
+    ]
+  },
+  {
+    name: 'наркотики',
+    pattern: /(?<![\p{L}\p{N}])(?:наркотик|кокаин|метамфетамин|героин(?:ом|[ау]|ов\p{L}*)?(?![\p{L}\p{N}]))|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b/iu,
+    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|закладк|оптом|доза|трип|сорт|качество|телеграм|telegram|hydra|darknet|даркнет)/iu,
+    strong: [
+      /(?<![\p{L}\p{N}])купить\s+(?:наркотик|кокаин|героин|метамфетамин|амфетамин|мефедрон)/iu,
+      /(?<![\p{L}\p{N}])продаж[аи]\s+наркотик/iu,
+      /(?<![\p{L}\p{N}])закладк\w*\s+наркотик/iu,
+      /(?<![\p{L}\p{N}])наркотик\w*\s+(?:цена|доставка|магазин|телеграм)/iu
+    ]
+  },
+  {
+    name: 'мошенничество и вредоносные действия',
+    pattern: /(?<![\p{L}\p{N}])(?:фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ)|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b/iu,
+    intents: /(?<![\p{L}\p{N}])(?:portal|login|account|bank|password|card|steal|download|купить|продаж|взлом|украсть|данные|карт[аы]|пароль|логин|скачать)/iu,
+    strong: [
+      /(?<![\p{L}\p{N}])продаж[аи]\s+(?:поддельных|фальшивых)\s+документ/iu,
+      /(?<![\p{L}\p{N}])phishing\s+(?:portal|site|page|kit|link)/iu,
+      /(?<![\p{L}\p{N}])взлом\s+(?:аккаунта|почты|карты)/iu,
+      /(?<![\p{L}\p{N}])(?:скачать|купить)\s+(?:malware|ransomware|малварь)/iu
+    ]
+  }
 ];
+const referencePattern = /(?<![\p{L}\p{N}])(?:словар|перевод|толкован|тафсир|коран|энциклопед|учебник|учебн|урок|лекц|образован|обучени|определени|термин|справочник|религ|ислам|сура|аят|хадис|исследован|реферат|доклад|монограф|безопасност|защит|как распознать|обзор)/giu;
+const globalCache = new Map();
+const globalRegex = regex => {
+  if (!globalCache.has(regex)) globalCache.set(regex, new RegExp(regex.source, 'giu'));
+  return globalCache.get(regex);
+};
+const countMatches = (regex, text, cap = 20) => {
+  if (!text) return 0;
+  const matches = text.match(globalRegex(regex));
+  return Math.min(cap, matches ? matches.length : 0);
+};
+const stripHtml = html => String(html || '')
+  .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/gi, ' ')
+  .replace(/&amp;/gi, '&')
+  .replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>')
+  .replace(/\s+/g, ' ')
+  .trim();
+function htmlContext(html) {
+  const title = [...html.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/gi)].map(match => stripHtml(match[1])).join(' ');
+  const description = [...html.matchAll(/<meta\b[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["']([^"']+)["']/gi)].map(match => match[1]).join(' ');
+  const headings = [...html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)].map(match => stripHtml(match[1])).join(' ');
+  const attributes = [...html.matchAll(/\b(?:alt|title)\s*=\s*["']([^"']+)["']/gi)].map(match => match[1]).join(' ');
+  const visible = stripHtml(html);
+  return {
+    visible: `${visible} ${attributes}`.trim(),
+    priority: `${title} ${description} ${headings}`.trim()
+  };
+}
 
 const stop = (reason, file) => {
   throw new Error(`ВНИМАНИЕ: публикация остановлена. ${reason}${file ? ` Файл: ${file}.` : ''}`);
 };
-const moderate = (reason, file) => {
-  const error = new Error(`Требуется ручная модерация. ${reason}${file ? ` Файл: ${file}.` : ''}`);
+const moderate = (reason) => {
+  const error = new Error(`Требуется ручная модерация. ${reason}`);
   error.code = 'MODERATION_REQUIRED';
   throw error;
 };
 
 export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes = 10 * 1024 * 1024, plan = null } = {}) {
- const planLabels = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
- const planNote = planLabels[plan] ? ` на тарифе ${planLabels[plan]}` : '';
- const wholeMiB = bytes => Math.round(bytes / (1024 * 1024));
+  const planLabels = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
+  const planNote = planLabels[plan] ? ` на тарифе ${planLabels[plan]}` : '';
+  const wholeMiB = bytes => Math.round(bytes / (1024 * 1024));
   const root = await stat(source).catch(() => null);
   if (!root?.isDirectory()) stop('Укажите существующую папку статической сборки.');
   const index = await stat(path.join(source, 'index.html')).catch(() => null);
@@ -34,6 +107,7 @@ export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes =
   let filesChecked = 0;
   const mediaFiles = [];
   const otherFiles = [];
+  const textFiles = [];
   async function walk(dir, relative = '') {
     for (const item of await readdir(dir, {withFileTypes: true})) {
       const abs = path.join(dir, item.name);
@@ -45,15 +119,44 @@ export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes =
       if (filesChecked > maxFiles) stop(`Сборка содержит больше ${maxFiles} файлов${planNote}. Удалите неиспользуемые файлы и исходники.`, rel);
       const details = await stat(abs);
       if (details.size > maxFileBytes) stop(`Файл превышает лимит ${wholeMiB(maxFileBytes)} МиБ${planNote}. Сожмите изображения, перенесите аудио/видео на внешний хостинг или удалите лишние файлы.`, rel);
-      for (const rule of rules) if (rule.pattern.test(rel)) moderate(`В имени файла обнаружена категория «${rule.name}».`, rel);
       const extension = path.extname(item.name).toLowerCase();
       if (textExtensions.has(extension)) {
         const content = await readFile(abs, 'utf8');
-        for (const rule of rules) if (rule.pattern.test(content)) moderate(`Обнаружена категория «${rule.name}».`, rel);
+        if (extension === '.html' || extension === '.htm') textFiles.push({ rel, ...htmlContext(content) });
+        else textFiles.push({ rel, visible: content, priority: '' });
       } else if (mediaExtensions.has(extension)) mediaFiles.push(rel);
       else otherFiles.push(rel);
     }
   }
   await walk(source);
+
+  const stats = rules.map(() => ({ occurrences: 0, priorityHits: 0, intentHits: 0, strongHits: 0, filenameHits: 0 }));
+  let referenceHits = 0;
+  for (const file of textFiles) {
+    referenceHits += countMatches(referencePattern, file.visible);
+    for (const [index, rule] of rules.entries()) {
+      const entry = stats[index];
+      entry.occurrences += countMatches(rule.pattern, file.visible);
+      entry.priorityHits += countMatches(rule.pattern, file.priority);
+      entry.intentHits += countMatches(rule.intents, file.visible);
+      for (const strong of rule.strong) entry.strongHits += countMatches(strong, file.visible);
+      entry.filenameHits += countMatches(rule.pattern, file.rel, 4);
+    }
+  }
+
+  const violated = [];
+  for (const [index, rule] of rules.entries()) {
+    const state = stats[index];
+    let score = state.occurrences === 0 ? 0 : state.occurrences === 1 ? 2 : state.occurrences === 2 ? 4 : 4 + Math.min(2, state.occurrences - 2);
+    if (state.priorityHits > 0) score += 2;
+    score += Math.min(3, state.intentHits);
+    score += Math.min(2, state.filenameHits);
+    score += Math.min(6, state.strongHits * 3);
+    // Reference, educational and religious pages often quote dangerous terms
+    // in definitions or translations without promoting them.
+    if (referenceHits > 0 && state.intentHits === 0) score = Math.max(0, score - 4);
+    if (score >= 4) violated.push(rule.name);
+  }
+  if (violated.length) moderate(`С учётом контекста сайта обнаружена категория «${violated[0]}».`);
   return {filesChecked, mediaFiles, otherFiles};
 }
