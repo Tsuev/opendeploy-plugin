@@ -53,7 +53,7 @@ async function zipDirectory(source, dest) {
 }
 const [command, ...args] = process.argv.slice(2);
 try {
- let metadata;
+ let metadata, manualReview = false, moderationReason = '';
  const metadataIndex = args.indexOf('--metadata');
  if (metadataIndex !== -1) {
   if (!['create','deploy'].includes(command) || metadataIndex !== args.length-2 || !args[metadataIndex+1]) throw new Error('Используйте --metadata <JSON-файл> последним параметром create или deploy.');
@@ -69,7 +69,7 @@ try {
   console.log(JSON.stringify(data,null,2)); process.exit(0);
  }
  if (!command || ['help', '--help', '-h'].includes(command)) {
-  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--metadata <JSON-файл>].');
+  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>].');
   process.exit(0);
  }
  if (!['login', 'projects', 'check', 'create', 'review', 'deploy'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
@@ -96,9 +96,17 @@ try {
   process.exit(0);
  }
  if (command === 'deploy') {
-  const [id, slug, folder, flag] = args;
-  if (!id || !slug || !folder || flag !== '--content-reviewed' || args.length !== 4) throw new Error('Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed после проверки содержимого агентом.');
-  await reviewSiteContent(path.resolve(folder));
+  const [id, slug, folder, ...flags] = args;
+  const allowed = new Set(['--content-reviewed', '--manual-review']);
+  if (!id || !slug || !folder || !flags.length || flags.some(flag => !allowed.has(flag)) || new Set(flags).size !== flags.length || (!flags.includes('--content-reviewed') && !flags.includes('--manual-review'))) throw new Error('Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>] после проверки содержимого агентом.');
+  manualReview = flags.includes('--manual-review');
+  try {
+   await reviewSiteContent(path.resolve(folder));
+  } catch (e) {
+   if (!manualReview) throw e;
+   moderationReason = e.message;
+  }
+  if (manualReview && !moderationReason) moderationReason = 'Запрошена ручная модерация.';
  }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
@@ -109,7 +117,7 @@ try {
   const archive = path.join(tmpdir(), `opendeploy-${randomUUID()}.zip`);
   try {
    await zipDirectory(path.resolve(folder), archive);
-   const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
+   const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); } form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
    const result = await call(`/v1/agent/projects/${encodeURIComponent(id)}/deploy`, { method:'POST', headers, body:form });
    if (result.status === 'ready_to_verify') {
     try { const check = await fetch(result.url, { signal:AbortSignal.timeout(10000), redirect:'manual' }); result.availability = check.ok ? 'reachable' : 'unverified'; }
@@ -117,5 +125,5 @@ try {
    }
    console.log(JSON.stringify(result,null,2));
   } finally { await unlink(archive).catch(()=>{}); }
- } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--metadata <JSON-файл>].');
+ } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>].');
 } catch (e) { console.error(e.message); process.exitCode=1; }
