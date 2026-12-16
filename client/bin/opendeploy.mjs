@@ -8,6 +8,7 @@ import yazl from 'yazl';
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeMetadata } from './project-metadata.mjs';
 import { reviewSiteContent } from './content-policy.mjs';
+import { capturePreview } from './preview.mjs';
 
 const api = (process.env.OPENDEPLOY_API || 'https://app.opendeploy.ru').replace(/\/$/, '');
 const endpoint = new URL(api);
@@ -31,29 +32,69 @@ async function access() {
  try { const item = JSON.parse(await readFile(credential, 'utf8')); if (typeof item.access_token !== 'string') throw Error(); return item.access_token; }
  catch { throw new Error('Сначала подключите аккаунт командой login.'); }
 }
+const formatMiB = bytes => `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
+const fileCategory = rel => {
+ const ext = path.extname(rel).toLowerCase();
+ if (['.mp4','.webm','.mov','.mkv','.avi','.m4v'].includes(ext)) return 'видео';
+ if (['.mp3','.wav','.ogg','.m4a','.aac','.flac'].includes(ext)) return 'аудио';
+ if (['.png','.jpg','.jpeg','.gif','.webp','.avif','.ico','.bmp','.tiff'].includes(ext)) return 'изображения';
+ if (['.woff','.woff2','.ttf','.otf','.eot'].includes(ext)) return 'шрифты';
+ if (['.js','.mjs','.css','.map'].includes(ext)) return 'код и стили';
+ if (['.pdf','.zip','.rar','.7z','.gz','.tar'].includes(ext)) return 'документы и архивы';
+ return 'прочие файлы';
+};
+const categoryHints = {
+ 'видео': 'перенесите видео на внешний хостинг и встраивайте по ссылке',
+ 'аудио': 'перенесите аудио на внешний хостинг или выложите отдельной ссылкой',
+ 'изображения': 'сожмите изображения и переведите в WebP/AVIF, уменьшите разрешение, удалите неиспользуемые',
+ 'шрифты': 'оставьте только нужные начертания в woff2',
+ 'код и стили': 'минифицируйте JS/CSS, удалите source maps и неиспользуемые библиотеки',
+ 'документы и архивы': 'уберите из сборки документы, архивы и исходники',
+ 'прочие файлы': 'удалите неиспользуемые и дублирующиеся файлы'
+};
+function sizeReport(files, total) {
+ const largest = [...files].sort((a, b) => b.size - a.size).slice(0, 5);
+ const groups = new Map();
+ for (const file of files) {
+  const category = fileCategory(file.rel);
+  groups.set(category, (groups.get(category) || 0) + file.size);
+ }
+ const topGroups = [...groups].sort((a, b) => b[1] - a[1]).slice(0, 3);
+ const lines = [`Самые тяжёлые файлы:`, ...largest.map(file => `- ${file.rel} — ${formatMiB(file.size)} (${fileCategory(file.rel)})`)];
+ lines.push(`Больше всего занимают: ${topGroups.map(([name, size]) => `${name} — ${formatMiB(size)}`).join(', ')}.`);
+ lines.push(`Что можно сделать: ${topGroups.map(([name]) => categoryHints[name]).filter((hint, index, list) => list.indexOf(hint) === index).join('; ')}.`);
+ return lines.join('\n');
+}
 async function zipDirectory(source, dest) {
  const root = await stat(source).catch(() => null);
  if (!root?.isDirectory()) throw new Error('Укажите существующую папку статической сборки.');
  const index = await stat(path.join(source, 'index.html')).catch(() => null);
  if (!index?.isFile()) throw new Error('В корне сборки должен быть index.html.');
- const zip = new yazl.ZipFile(); let count = 0, total = 0;
+ const files = []; let total = 0;
  async function walk(dir, relative = '') {
   for (const item of await readdir(dir, { withFileTypes: true })) {
    if (item.isSymbolicLink() || item.name.startsWith('.')) throw new Error(`Уберите скрытые файлы и ссылки из сборки: ${item.name}`);
    if (/(?:^id_(?:rsa|ed25519)$|\.(?:pem|key|p12|pfx)$)/i.test(item.name)) throw new Error(`Уберите возможный секрет из сборки: ${item.name}`);
    const abs = path.join(dir, item.name), rel = path.posix.join(relative, item.name);
    if (item.isDirectory()) await walk(abs, rel);
-   else if (item.isFile()) { const file = await stat(abs); if (file.size > MAX_FILE_BYTES) throw new Error(`Файл ${rel} превышает лимит 10 МиБ.`); total += file.size; if (total > MAX_BUILD_BYTES) throw new Error('Сборка превышает лимит 25 МиБ.'); if (++count > MAX_FILES) throw new Error('Сборка содержит больше 500 файлов.'); zip.addFile(abs, rel); }
+   else if (item.isFile()) { const file = await stat(abs); files.push({ abs, rel, size: file.size }); total += file.size; }
    else throw new Error('Недопустимый тип файла.');
   }
  }
  await walk(source);
+ const oversized = files.find(file => file.size > MAX_FILE_BYTES);
+ if (oversized) throw new Error(`Файл ${oversized.rel} превышает лимит 10 МиБ (${formatMiB(oversized.size)}). Это ${fileCategory(oversized.rel)}: ${categoryHints[fileCategory(oversized.rel)]}.`);
+ if (total > MAX_BUILD_BYTES) throw new Error(`Сборка превышает лимит 25 МиБ: ${formatMiB(total)}.\n${sizeReport(files, total)}`);
+ if (files.length > MAX_FILES) throw new Error(`Сборка содержит ${files.length} файлов при лимите 500. Удалите неиспользуемые файлы, исходники, архивы и дубликаты, объедините мелкие файлы.`);
+ const zip = new yazl.ZipFile();
+ for (const file of files) zip.addFile(file.abs, file.rel);
  const done = pipeline(zip.outputStream, createWriteStream(dest, { flags: 'wx', mode: 0o600 })); zip.end(); await done;
- const size = (await stat(dest)).size; if (size > MAX_ARCHIVE_BYTES) throw new Error('ZIP-архив превышает лимит 10 МиБ.');
+ const size = (await stat(dest)).size;
+ if (size > MAX_ARCHIVE_BYTES) throw new Error(`ZIP-архив превышает лимит 10 МиБ: ${formatMiB(size)}.\n${sizeReport(files, total)}`);
 }
 const [command, ...args] = process.argv.slice(2);
 try {
- let metadata, manualReview = false, moderationReason = '';
+ let metadata, manualReview = false, moderationReason = '', previewPath = null;
  const metadataIndex = args.indexOf('--metadata');
  if (metadataIndex !== -1) {
   if (!['create','deploy'].includes(command) || metadataIndex !== args.length-2 || !args[metadataIndex+1]) throw new Error('Используйте --metadata <JSON-файл> последним параметром create или deploy.');
@@ -62,6 +103,11 @@ try {
   metadata = normalizeMetadata(input);
   if (!Object.hasOwn(metadata,'category') || !Object.hasOwn(metadata,'tags')) throw new Error('Укажите category и tags в файле метаданных.');
  }
+ const previewIndex = args.indexOf('--preview');
+ if (previewIndex !== -1) {
+  if (command !== 'deploy' || previewIndex !== args.length-2 || !args[previewIndex+1]) throw new Error('Используйте --preview <PNG/JPEG/WebP-файл> перед --metadata или последним параметром deploy.');
+  previewPath = path.resolve(args.splice(previewIndex,2)[1]);
+ }
  if (command === 'validate-metadata') {
   if (args.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
   const data = normalizeMetadata(JSON.parse(await readFile(path.resolve(args[0]),'utf8')));
@@ -69,7 +115,7 @@ try {
   console.log(JSON.stringify(data,null,2)); process.exit(0);
  }
  if (!command || ['help', '--help', '-h'].includes(command)) {
-  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>].');
+  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].');
   process.exit(0);
  }
  if (!['login', 'projects', 'check', 'create', 'review', 'deploy'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
@@ -91,8 +137,13 @@ try {
  }
  if (command === 'review') {
   if (args.length !== 1) throw new Error('Используйте review <папка сборки>.');
-  const report = await reviewSiteContent(path.resolve(args[0]));
-  console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте доступные тексты, разметку и контекст файлов. При признаках запрещённого содержимого остановите публикацию.'}, null, 2));
+  try {
+   const report = await reviewSiteContent(path.resolve(args[0]));
+   console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте доступные тексты, разметку и контекст файлов. При признаках запрещённого содержимого остановите публикацию.'}, null, 2));
+  } catch (e) {
+   if (e.code !== 'MODERATION_REQUIRED') throw e;
+   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, message:'Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток).'}, null, 2));
+  }
   process.exit(0);
  }
  if (command === 'deploy') {
@@ -103,7 +154,8 @@ try {
   try {
    await reviewSiteContent(path.resolve(folder));
   } catch (e) {
-   if (!manualReview) throw e;
+   if (e.code !== 'MODERATION_REQUIRED') throw e;
+   manualReview = true;
    moderationReason = e.message;
   }
   if (manualReview && !moderationReason) moderationReason = 'Запрошена ручная модерация.';
@@ -115,15 +167,33 @@ try {
  else if (command === 'deploy') {
   const [id, slug, folder] = args;
   const archive = path.join(tmpdir(), `opendeploy-${randomUUID()}.zip`);
+  let preview = previewPath, previewTemporary = false;
   try {
+   if (!preview && process.env.OPENDEPLOY_DISABLE_SCREENSHOT !== '1') {
+    preview = path.join(tmpdir(), `opendeploy-preview-${randomUUID()}.png`);
+    previewTemporary = true;
+    const captured = await capturePreview(path.resolve(folder), preview);
+    if (!captured.ok) {
+     console.error(`Превью не создано: ${captured.reason}. Сайт будет опубликован без скриншота.`);
+     await unlink(preview).catch(()=>{}); preview = null;
+    } else {
+     const info = await stat(preview).catch(()=>null);
+     if (!info || info.size > 5 * 1024 * 1024) { console.error('Превью не создано: скриншот превышает 5 МБ. Сайт будет опубликован без скриншота.'); await unlink(preview).catch(()=>{}); preview = null; }
+    }
+   } else if (preview) {
+    const info = await stat(preview).catch(()=>null);
+    if (!info?.isFile()) throw new Error('Файл превью не найден.');
+    if (info.size > 5 * 1024 * 1024) throw new Error('Превью не должно превышать 5 МБ.');
+   }
    await zipDirectory(path.resolve(folder), archive);
    const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); } form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
+   if (preview) { const ext = path.extname(preview).toLowerCase(); const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png'; form.set('preview', new Blob([await readFile(preview)], {type}), `preview${ext || '.png'}`); }
    const result = await call(`/v1/agent/projects/${encodeURIComponent(id)}/deploy`, { method:'POST', headers, body:form });
    if (result.status === 'ready_to_verify') {
     try { const check = await fetch(result.url, { signal:AbortSignal.timeout(10000), redirect:'manual' }); result.availability = check.ok ? 'reachable' : 'unverified'; }
     catch { result.availability = 'unverified'; }
    }
    console.log(JSON.stringify(result,null,2));
-  } finally { await unlink(archive).catch(()=>{}); }
- } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>].');
+  } finally { await unlink(archive).catch(()=>{}); if (previewTemporary && preview) await unlink(preview).catch(()=>{}); }
+ } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].');
 } catch (e) { console.error(e.message); process.exitCode=1; }

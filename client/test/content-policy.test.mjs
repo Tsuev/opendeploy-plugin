@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
-import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdtemp, mkdir, rm, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -51,17 +51,14 @@ for (const [category, content] of [
   ['наркотики', '<p>Героин и кокаин</p>'],
   ['фишинг', '<h1>Phishing portal</h1>'],
 ]) {
-  test(`stops ${category} before upload`, async () => {
+  test(`flags ${category} for automatic moderation`, async () => {
     const folder = await site(content);
     try {
-      await assert.rejects(() => reviewSiteContent(folder), /публикация остановлена/i);
-      const result = spawnSync(process.execPath, [cli, 'deploy', 'project', 'example', folder, '--content-reviewed'], {
-        encoding:'utf8',
-        env:{...process.env, HOME:folder, OPENDEPLOY_API:'http://127.0.0.1:3100'},
+      await assert.rejects(() => reviewSiteContent(folder), error => {
+        assert.equal(error.code, 'MODERATION_REQUIRED');
+        assert.match(error.message, /ручная модерация/i);
+        return true;
       });
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /публикация остановлена/i);
-      assert.doesNotMatch(result.stderr, /подключите аккаунт/i);
     } finally { await rm(folder, {recursive:true, force:true}); }
   });
 }
@@ -94,11 +91,84 @@ test('manual review deploy uploads blocked content with a moderation reason', as
     const build = path.join(folder, 'build');
     await mkdir(build);
     await writeFile(path.join(build, 'index.html'), '<h1>Образовательный проект</h1><p>Порно видео</p>');
-    const result = await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--manual-review'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api}});
+    const result = await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}});
     assert.equal(JSON.parse(result.stdout).status, 'pending_moderation');
     assert.match(requests[0], /name="manual_review"\r\n\r\ntrue/);
-    assert.match(requests[0], /name="manual_review_reason"\r\n\r\n.*публикация остановлена/i);
-    await assert.rejects(() => exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api}}), /ручную модерацию/);
+    assert.match(requests[0], /name="manual_review_reason"\r\n\r\n.*ручная модерация/i);
+    const review = await exec(process.execPath, [cli, 'review', build], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}});
+    assert.equal(JSON.parse(review.stdout).status, 'requires_moderation');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
+});
+
+test('oversized build explains the limit and suggests optimizations', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-size-'));
+  try {
+    const api = 'http://127.0.0.1:9';
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Сайт</h1>');
+    for (const name of ['lesson-1.mp3', 'lesson-2.mp3', 'lesson-3.mp3']) {
+      const file = path.join(build, name);
+      await writeFile(file, '');
+      await truncate(file, 9 * 1024 * 1024);
+    }
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}}),
+      error => {
+        assert.match(error.stderr, /Сборка превышает лимит 25 МиБ: 27,0 МБ/);
+        assert.match(error.stderr, /lesson-1\.mp3 — 9,0 МБ \(аудио\)/);
+        assert.match(error.stderr, /аудио/);
+        assert.match(error.stderr, /внешний хостинг/);
+        return true;
+      }
+    );
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('deploy automatically captures and uploads a preview screenshot', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-preview-'));
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(Buffer.concat(chunks).toString('latin1'));
+    res.writeHead(201, {'content-type': 'application/json'});
+    res.end(JSON.stringify({status: 'published_local', preview_uploaded: true}));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Сайт с превью</h1>');
+    const fakeBrowser = path.join(folder, 'fake-browser.mjs');
+    await writeFile(fakeBrowser, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const shot = args.find(arg => arg.startsWith('--screenshot='))?.slice('--screenshot='.length);
+const response = await fetch(args.at(-1));
+if (!response.ok || !shot) process.exit(2);
+writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=', 'base64'));
+`);
+    await chmod(fakeBrowser, 0o755);
+    const result = await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_BROWSER: fakeBrowser}});
+    assert.equal(JSON.parse(result.stdout).preview_uploaded, true);
+    assert.match(requests[0], /name="preview"; filename="preview\.png"/);
+
+    const explicit = path.join(folder, 'custom.png');
+    await writeFile(explicit, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=', 'base64'));
+    await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed', '--preview', explicit], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}});
+    assert.match(requests[1], /name="preview"; filename="preview\.png"/);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -111,7 +181,7 @@ test('deploy requires explicit completed content review', async () => {
   try {
     const result = spawnSync(process.execPath, [cli, 'deploy', 'project', 'example', folder], {
       encoding:'utf8',
-      env:{...process.env, HOME:folder, OPENDEPLOY_API:'http://127.0.0.1:3100'},
+      env:{...process.env, HOME:folder, OPENDEPLOY_API:'http://127.0.0.1:3100', OPENDEPLOY_DISABLE_SCREENSHOT:'1'},
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /--content-reviewed/);

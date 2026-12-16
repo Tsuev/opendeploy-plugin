@@ -35,7 +35,7 @@ test('CLI validates offline, sends metadata on create and deploy, and preserves 
   try {
     await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
     const api = `http://127.0.0.1:${server.address().port}`;
-    const env = {...process.env,HOME:folder,OPENDEPLOY_API:api};
+    const env = {...process.env,HOME:folder,OPENDEPLOY_API:api,OPENDEPLOY_DISABLE_SCREENSHOT:'1'};
     const credentials = path.join(folder,'.opendeploy');
     await mkdir(credentials);
     await writeFile(path.join(credentials,createHash('sha256').update(api).digest('hex').slice(0,16)+'.json'), JSON.stringify({access_token:'test'}));

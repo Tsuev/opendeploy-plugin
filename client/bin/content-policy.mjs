@@ -14,7 +14,12 @@ const rules = [
 ];
 
 const stop = (reason, file) => {
-  throw new Error(`ВНИМАНИЕ: публикация остановлена. ${reason}${file ? ` Файл: ${file}.` : ''} Удалите запрещённый контент и повторите проверку. Если текст должен остаться без изменений, сайт можно отправить на ручную модерацию: проверка занимает от 5 минут до суток.`);
+  throw new Error(`ВНИМАНИЕ: публикация остановлена. ${reason}${file ? ` Файл: ${file}.` : ''}`);
+};
+const moderate = (reason, file) => {
+  const error = new Error(`Требуется ручная модерация. ${reason}${file ? ` Файл: ${file}.` : ''}`);
+  error.code = 'MODERATION_REQUIRED';
+  throw error;
 };
 
 export async function reviewSiteContent(source) {
@@ -34,14 +39,14 @@ export async function reviewSiteContent(source) {
       if (item.isDirectory()) { await walk(abs, rel); continue; }
       if (!item.isFile()) stop('Сборка содержит файл недопустимого типа.', rel);
       filesChecked++;
-      if (filesChecked > 500) stop('Сборка содержит больше 500 файлов.');
+      if (filesChecked > 500) stop('Сборка содержит больше 500 файлов. Удалите неиспользуемые файлы и исходники.', rel);
       const details = await stat(abs);
-      if (details.size > 10 * 1024 * 1024) stop('Файл превышает лимит 10 МиБ.', rel);
-      for (const rule of rules) if (rule.pattern.test(rel)) stop(`В имени файла обнаружена категория «${rule.name}».`, rel);
+      if (details.size > 10 * 1024 * 1024) stop('Файл превышает лимит 10 МиБ. Сожмите изображения, перенесите аудио/видео на внешний хостинг или удалите лишние файлы.', rel);
+      for (const rule of rules) if (rule.pattern.test(rel)) moderate(`В имени файла обнаружена категория «${rule.name}».`, rel);
       const extension = path.extname(item.name).toLowerCase();
       if (textExtensions.has(extension)) {
         const content = await readFile(abs, 'utf8');
-        for (const rule of rules) if (rule.pattern.test(content)) stop(`Обнаружена категория «${rule.name}».`, rel);
+        for (const rule of rules) if (rule.pattern.test(content)) moderate(`Обнаружена категория «${rule.name}».`, rel);
       } else if (mediaExtensions.has(extension)) mediaFiles.push(rel);
       else otherFiles.push(rel);
     }
