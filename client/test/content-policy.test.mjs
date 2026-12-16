@@ -153,7 +153,7 @@ test('paid plan gets larger upload limits from the server', async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/v1/agent/limits') {
       res.writeHead(200, {'content-type': 'application/json'});
-      res.end(JSON.stringify({plan: 'plus', limits: {file_bytes: 25 * 1024 * 1024, build_bytes: 75 * 1024 * 1024, archive_bytes: 30 * 1024 * 1024, files: 1500, storage_bytes: 300 * 1024 * 1024}}));
+      res.end(JSON.stringify({plan: 'plus', limits: {file_bytes: 25 * 1024 * 1024, build_bytes: 75 * 1024 * 1024, archive_bytes: 50 * 1024 * 1024, files: 1500, storage_bytes: 300 * 1024 * 1024}}));
       return;
     }
     const chunks = [];
