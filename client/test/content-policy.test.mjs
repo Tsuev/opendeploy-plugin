@@ -13,6 +13,7 @@ import {reviewSiteContent} from '../bin/content-policy.mjs';
 const exec = promisify(execFile);
 
 const cli = fileURLToPath(new URL('../bin/opendeploy.mjs', import.meta.url));
+const FREE_LIMITS = {plan: 'free', limits: {file_bytes: 10 * 1024 * 1024, build_bytes: 25 * 1024 * 1024, archive_bytes: 10 * 1024 * 1024, files: 500, storage_bytes: null}};
 
 async function site(html) {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-policy-'));
@@ -76,6 +77,11 @@ test('manual review deploy uploads blocked content with a moderation reason', as
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-manual-review-'));
   const requests = [];
   const server = createServer(async (req, res) => {
+    if (req.url === '/v1/agent/limits') {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify(FREE_LIMITS));
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push(Buffer.concat(chunks).toString('utf8'));
@@ -106,8 +112,13 @@ test('manual review deploy uploads blocked content with a moderation reason', as
 
 test('oversized build explains the limit and suggests optimizations', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-size-'));
+  const server = createServer((req, res) => {
+    res.writeHead(200, {'content-type': 'application/json'});
+    res.end(JSON.stringify(FREE_LIMITS));
+  });
   try {
-    const api = 'http://127.0.0.1:9';
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
     const credentials = path.join(folder, '.opendeploy');
     await mkdir(credentials);
     await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
@@ -122,20 +133,68 @@ test('oversized build explains the limit and suggests optimizations', async () =
     await assert.rejects(
       () => exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}}),
       error => {
-        assert.match(error.stderr, /Сборка превышает лимит 25 МиБ: 27,0 МБ/);
+        assert.match(error.stderr, /Сборка превышает лимит 25 МиБ на тарифе Free: 27,0 МБ/);
         assert.match(error.stderr, /lesson-1\.mp3 — 9,0 МБ \(аудио\)/);
         assert.match(error.stderr, /аудио/);
         assert.match(error.stderr, /внешний хостинг/);
         return true;
       }
     );
-  } finally { await rm(folder, {recursive: true, force: true}); }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
+});
+
+test('paid plan gets larger upload limits from the server', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-plus-'));
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    if (req.url === '/v1/agent/limits') {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify({plan: 'plus', limits: {file_bytes: 25 * 1024 * 1024, build_bytes: 75 * 1024 * 1024, archive_bytes: 30 * 1024 * 1024, files: 1500, storage_bytes: 300 * 1024 * 1024}}));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(Buffer.concat(chunks).toString('latin1'));
+    res.writeHead(201, {'content-type': 'application/json'});
+    res.end(JSON.stringify({status: 'published_local'}));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Большой сайт</h1>');
+    for (const name of ['lesson-1.mp3', 'lesson-2.mp3', 'lesson-3.mp3']) {
+      const file = path.join(build, name);
+      await writeFile(file, '');
+      await truncate(file, 9 * 1024 * 1024);
+    }
+    const result = await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}});
+    assert.equal(JSON.parse(result.stdout).status, 'published_local');
+    assert.match(requests[0], /name="file"; filename="site\.zip"/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
 });
 
 test('deploy automatically captures and uploads a preview screenshot', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-preview-'));
   const requests = [];
   const server = createServer(async (req, res) => {
+    if (req.url === '/v1/agent/limits') {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify(FREE_LIMITS));
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push(Buffer.concat(chunks).toString('latin1'));

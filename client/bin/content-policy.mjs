@@ -22,7 +22,10 @@ const moderate = (reason, file) => {
   throw error;
 };
 
-export async function reviewSiteContent(source) {
+export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes = 10 * 1024 * 1024, plan = null } = {}) {
+ const planLabels = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
+ const planNote = planLabels[plan] ? ` на тарифе ${planLabels[plan]}` : '';
+ const wholeMiB = bytes => Math.round(bytes / (1024 * 1024));
   const root = await stat(source).catch(() => null);
   if (!root?.isDirectory()) stop('Укажите существующую папку статической сборки.');
   const index = await stat(path.join(source, 'index.html')).catch(() => null);
@@ -39,9 +42,9 @@ export async function reviewSiteContent(source) {
       if (item.isDirectory()) { await walk(abs, rel); continue; }
       if (!item.isFile()) stop('Сборка содержит файл недопустимого типа.', rel);
       filesChecked++;
-      if (filesChecked > 500) stop('Сборка содержит больше 500 файлов. Удалите неиспользуемые файлы и исходники.', rel);
+      if (filesChecked > maxFiles) stop(`Сборка содержит больше ${maxFiles} файлов${planNote}. Удалите неиспользуемые файлы и исходники.`, rel);
       const details = await stat(abs);
-      if (details.size > 10 * 1024 * 1024) stop('Файл превышает лимит 10 МиБ. Сожмите изображения, перенесите аудио/видео на внешний хостинг или удалите лишние файлы.', rel);
+      if (details.size > maxFileBytes) stop(`Файл превышает лимит ${wholeMiB(maxFileBytes)} МиБ${planNote}. Сожмите изображения, перенесите аудио/видео на внешний хостинг или удалите лишние файлы.`, rel);
       for (const rule of rules) if (rule.pattern.test(rel)) moderate(`В имени файла обнаружена категория «${rule.name}».`, rel);
       const extension = path.extname(item.name).toLowerCase();
       if (textExtensions.has(extension)) {

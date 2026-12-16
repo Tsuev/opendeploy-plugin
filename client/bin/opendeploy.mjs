@@ -14,10 +14,23 @@ const api = (process.env.OPENDEPLOY_API || 'https://app.opendeploy.ru').replace(
 const endpoint = new URL(api);
 if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost','127.0.0.1'].includes(endpoint.hostname))) throw new Error('Для удалённого API требуется HTTPS.');
 const credential = path.join(homedir(), '.opendeploy', `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`);
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_BUILD_BYTES = 25 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
-const MAX_FILES = 500;
+const MIB = 1024 * 1024;
+const PLAN_LABELS = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
+const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500 };
+function limitsFromApi(data) {
+ const limits = data?.limits;
+ if (!limits || ![limits.file_bytes, limits.build_bytes, limits.archive_bytes, limits.files].every(value => Number.isFinite(value) && value > 0)) throw new Error('Сервер не передал лимиты тарифа.');
+ return {
+  plan: data.plan || 'free',
+  maxFileBytes: limits.file_bytes,
+  maxBuildBytes: limits.build_bytes,
+  maxArchiveBytes: limits.archive_bytes,
+  maxFiles: limits.files
+ };
+}
+async function fetchLimits(headers) {
+ return limitsFromApi(await call('/v1/agent/limits', { headers }));
+}
 async function call(url, options = {}) {
  const response = await fetch(api + url, { ...options, signal: AbortSignal.timeout(30000) });
  const type = response.headers.get('content-type') || '';
@@ -65,7 +78,7 @@ function sizeReport(files, total) {
  lines.push(`Что можно сделать: ${topGroups.map(([name]) => categoryHints[name]).filter((hint, index, list) => list.indexOf(hint) === index).join('; ')}.`);
  return lines.join('\n');
 }
-async function zipDirectory(source, dest) {
+async function zipDirectory(source, dest, limits = DEFAULT_LIMITS) {
  const root = await stat(source).catch(() => null);
  if (!root?.isDirectory()) throw new Error('Укажите существующую папку статической сборки.');
  const index = await stat(path.join(source, 'index.html')).catch(() => null);
@@ -82,15 +95,18 @@ async function zipDirectory(source, dest) {
   }
  }
  await walk(source);
- const oversized = files.find(file => file.size > MAX_FILE_BYTES);
- if (oversized) throw new Error(`Файл ${oversized.rel} превышает лимит 10 МиБ (${formatMiB(oversized.size)}). Это ${fileCategory(oversized.rel)}: ${categoryHints[fileCategory(oversized.rel)]}.`);
- if (total > MAX_BUILD_BYTES) throw new Error(`Сборка превышает лимит 25 МиБ: ${formatMiB(total)}.\n${sizeReport(files, total)}`);
- if (files.length > MAX_FILES) throw new Error(`Сборка содержит ${files.length} файлов при лимите 500. Удалите неиспользуемые файлы, исходники, архивы и дубликаты, объедините мелкие файлы.`);
+ const planLabel = PLAN_LABELS[limits.plan] || limits.plan;
+ const planNote = planLabel ? ` на тарифе ${planLabel}` : '';
+ const wholeMiB = bytes => Math.round(bytes / MIB);
+ const oversized = files.find(file => file.size > limits.maxFileBytes);
+ if (oversized) throw new Error(`Файл ${oversized.rel} превышает лимит ${wholeMiB(limits.maxFileBytes)} МиБ${planNote} (${formatMiB(oversized.size)}). Это ${fileCategory(oversized.rel)}: ${categoryHints[fileCategory(oversized.rel)]}.`);
+ if (total > limits.maxBuildBytes) throw new Error(`Сборка превышает лимит ${wholeMiB(limits.maxBuildBytes)} МиБ${planNote}: ${formatMiB(total)}.\n${sizeReport(files, total)}`);
+ if (files.length > limits.maxFiles) throw new Error(`Сборка содержит ${files.length} файлов при лимите ${limits.maxFiles}${planNote}. Удалите неиспользуемые файлы, исходники, архивы и дубликаты, объедините мелкие файлы.`);
  const zip = new yazl.ZipFile();
  for (const file of files) zip.addFile(file.abs, file.rel);
  const done = pipeline(zip.outputStream, createWriteStream(dest, { flags: 'wx', mode: 0o600 })); zip.end(); await done;
  const size = (await stat(dest)).size;
- if (size > MAX_ARCHIVE_BYTES) throw new Error(`ZIP-архив превышает лимит 10 МиБ: ${formatMiB(size)}.\n${sizeReport(files, total)}`);
+ if (size > limits.maxArchiveBytes) throw new Error(`ZIP-архив превышает лимит ${wholeMiB(limits.maxArchiveBytes)} МиБ${planNote}: ${formatMiB(size)}.\n${sizeReport(files, total)}`);
 }
 const [command, ...args] = process.argv.slice(2);
 try {
@@ -137,8 +153,10 @@ try {
  }
  if (command === 'review') {
   if (args.length !== 1) throw new Error('Используйте review <папка сборки>.');
+  let limits = DEFAULT_LIMITS;
+  try { limits = await fetchLimits({ authorization: `Bearer ${await access()}` }); } catch { /* review works offline with Free limits */ }
   try {
-   const report = await reviewSiteContent(path.resolve(args[0]));
+   const report = await reviewSiteContent(path.resolve(args[0]), limits);
    console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте доступные тексты, разметку и контекст файлов. При признаках запрещённого содержимого остановите публикацию.'}, null, 2));
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
@@ -151,14 +169,6 @@ try {
   const allowed = new Set(['--content-reviewed', '--manual-review']);
   if (!id || !slug || !folder || !flags.length || flags.some(flag => !allowed.has(flag)) || new Set(flags).size !== flags.length || (!flags.includes('--content-reviewed') && !flags.includes('--manual-review'))) throw new Error('Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>] после проверки содержимого агентом.');
   manualReview = flags.includes('--manual-review');
-  try {
-   await reviewSiteContent(path.resolve(folder));
-  } catch (e) {
-   if (e.code !== 'MODERATION_REQUIRED') throw e;
-   manualReview = true;
-   moderationReason = e.message;
-  }
-  if (manualReview && !moderationReason) moderationReason = 'Запрошена ручная модерация.';
  }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
@@ -166,6 +176,15 @@ try {
  else if (command === 'create') { if (!args[0]) throw new Error('Укажите название сайта.'); console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:args.join(' '),...metadata}) }), null, 2)); }
  else if (command === 'deploy') {
   const [id, slug, folder] = args;
+  const limits = await fetchLimits(headers);
+  try {
+   await reviewSiteContent(path.resolve(folder), limits);
+  } catch (e) {
+   if (e.code !== 'MODERATION_REQUIRED') throw e;
+   manualReview = true;
+   moderationReason = e.message;
+  }
+  if (manualReview && !moderationReason) moderationReason = 'Запрошена ручная модерация.';
   const archive = path.join(tmpdir(), `opendeploy-${randomUUID()}.zip`);
   let preview = previewPath, previewTemporary = false;
   try {
@@ -185,7 +204,7 @@ try {
     if (!info?.isFile()) throw new Error('Файл превью не найден.');
     if (info.size > 5 * 1024 * 1024) throw new Error('Превью не должно превышать 5 МБ.');
    }
-   await zipDirectory(path.resolve(folder), archive);
+   await zipDirectory(path.resolve(folder), archive, limits);
    const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); } form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
    if (preview) { const ext = path.extname(preview).toLowerCase(); const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png'; form.set('preview', new Blob([await readFile(preview)], {type}), `preview${ext || '.png'}`); }
    const result = await call(`/v1/agent/projects/${encodeURIComponent(id)}/deploy`, { method:'POST', headers, body:form });
