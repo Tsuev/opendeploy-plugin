@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install client dependencies
+        run: npm ci --ignore-scripts --prefix client
+      - name: Run client tests
+        run: npm test --prefix client
+      - name: Build submission archive
+        run: python3 docs/scripts/build-submission-zip.py
+      - name: Upload submission archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendeploy-plugin-submission
+          path: dist/*.zip
