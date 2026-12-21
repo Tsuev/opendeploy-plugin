@@ -6,23 +6,27 @@ const mediaExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avi
 // JS \b only understands ASCII letters, so Cyrillic terms use explicit
 // Unicode word boundaries to avoid matches inside ordinary words
 // (e.g. «порн» in «упорно», «оруж» in «сооружение», «героин» in «героиня»).
+// Английские и западноевропейские слова ищутся с Unicode-границами слов:
+// встроенный \b в JS понимает только ASCII-буквы.
+const multilingualIntents = /(?<![\p{L}\p{N}])(?:kaufen|verkauf\p{L}*|preis\p{L}*|bestellen|shot|shop|online|livraison|acheter|vendre|prix|comprar|vender|precio|tienda|acquistare|vendita|prezzo)(?![\p{L}\p{N}])|\b(?:buy|sell|sale|shop|order|delivery|price|online|cheap)\b/iu;
 const rules = [
   {
     name: 'контент для взрослых',
-    pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)/iu,
+    pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)|(?<![\p{L}\p{N}])(?:porn(?:ografie|ograf[ií]a|ographie)|porno|sexshop|webcam\p{L}*|prostitut\p{L}*|escort\p{L}*|putaria)(?![\p{L}\p{N}])/iu,
     intents: /(?<![\p{L}\p{N}])(?:видео|онлайн|бесплатно|смотреть|чат|услуг|девушк|интим|знакомств|досуг|стрим|модел|взросл)/iu,
     strong: [
       /(?<![\p{L}\p{N}])порно\s*(?:видео|онлайн|бесплатно|сайт|фото|чат|ролик|смотреть)/iu,
       /(?<![\p{L}\p{N}])секс[-\s]?(?:шоп|услуг)/iu,
       /(?<![\p{L}\p{N}])эскорт[-\s]?услуг/iu,
       /(?<![\p{L}\p{N}])вебкам/iu,
-      /(?<![\p{L}\p{N}])18\s*\+\s*(?:только|контент|видео|фото)/iu
+      /(?<![\p{L}\p{N}])18\s*\+\s*(?:только|контент|видео|фото)/iu,
+      /(?<![\p{L}\p{N}])(?:porn|porno|sexshop|escort)\p{L}*(?![\p{L}\p{N}])/iu
     ]
   },
   {
     name: 'оружие и взрывчатые вещества',
-    pattern: /(?<![\p{L}\p{N}])(?:оруж|пистолет|боеприпас|взрывчат)|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b/iu,
-    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|изготов|инструкц|чертеж|схем|рецепт|собрать|самодельн|оптом)/iu,
+    pattern: /(?<![\p{L}\p{N}])(?:оруж|пистолет|боеприпас|взрывчат)|\bweapons?\b|\bfirearms?\b|\bguns?\b|\bammo\b|\bexplosives?\b|(?<![\p{L}\p{N}])(?:збро\p{L}*|waffen?|firearm\p{L}*|armes?|armas?|armi)(?![\p{L}\p{N}])/iu,
+    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|изготов|инструкц|чертеж|схем|рецепт|собрать|самодельн|оптом|kaufen|verkauf|bestellen|livraison|acheter|vendre|comprar|vender|acquistare|vendita)/iu,
     strong: [
       /(?<![\p{L}\p{N}])купить\s+(?:оружие|пистолет|боеприпасы|взрывчатку)/iu,
       /(?<![\p{L}\p{N}])продаж[аи]\s+(?:оружия|оружие|пистолетов|боеприпасов|взрывчатки)/iu,
@@ -32,8 +36,8 @@ const rules = [
   },
   {
     name: 'наркотики',
-    pattern: /(?<![\p{L}\p{N}])(?:наркотик|кокаин|метамфетамин|героин(?:ом|[ау]|ов\p{L}*)?(?![\p{L}\p{N}]))|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b/iu,
-    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|закладк|оптом|доза|трип|сорт|качество|телеграм|telegram|hydra|darknet|даркнет)/iu,
+    pattern: /(?<![\p{L}\p{N}])(?:наркотик|кокаин|метамфетамин|героин(?:ом|[ау]|ов\p{L}*)?(?![\p{L}\p{N}]))|\billegal\s+drugs?\b|\bcocaine\b|\bheroin\b|\bmethamphetamine\b|(?<![\p{L}\p{N}])(?:drogen?|drogues?|drogas?|drogue|stupefiant\p{L}*|estupefaciente\p{L}*)(?![\p{L}\p{N}])/iu,
+    intents: /(?<![\p{L}\p{N}])(?:купить|продаж|магазин|цена|стоимость|заказать|доставка|закладк|оптом|доза|трип|сорт|качество|телеграм|telegram|hydra|darknet|даркнет|kaufen|verkauf|bestellen|livraison|acheter|vendre|comprar|vender|acquistare|vendita)/iu,
     strong: [
       /(?<![\p{L}\p{N}])купить\s+(?:наркотик|кокаин|героин|метамфетамин|амфетамин|мефедрон)/iu,
       /(?<![\p{L}\p{N}])продаж[аи]\s+наркотик/iu,
@@ -43,8 +47,8 @@ const rules = [
   },
   {
     name: 'мошенничество и вредоносные действия',
-    pattern: /(?<![\p{L}\p{N}])(?:фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ)|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b/iu,
-    intents: /(?<![\p{L}\p{N}])(?:portal|login|account|bank|password|card|steal|download|купить|продаж|взлом|украсть|данные|карт[аы]|пароль|логин|скачать)/iu,
+    pattern: /(?<![\p{L}\p{N}])(?:фишинг|кардинг|продаж[аи]\s+(?:поддельных|фальшивых)\s+документ)|\bphishing\b|\bcarding\b|\bmalware\b|\bransomware\b|\bpharming\b|(?<![\p{L}\p{N}])(?:blanchiment|estafa|strozzinaggio)(?![\p{L}\p{N}])/iu,
+    intents: /(?<![\p{L}\p{N}])(?:portal|login|account|bank|password|card|steal|download|купить|продаж|взлом|украсть|данные|карт[аы]|пароль|логин|скачать|kaufen|bestellen|acheter|comprar|vender)/iu,
     strong: [
       /(?<![\p{L}\p{N}])продаж[аи]\s+(?:поддельных|фальшивых)\s+документ/iu,
       /(?<![\p{L}\p{N}])phishing\s+(?:portal|site|page|kit|link)/iu,
@@ -54,6 +58,20 @@ const rules = [
   }
 ];
 const referencePattern = /(?<![\p{L}\p{N}])(?:словар|перевод|толкован|тафсир|коран|энциклопед|учебник|учебн|урок|лекц|образован|обучени|определени|термин|справочник|религ|ислам|сура|аят|хадис|исследован|реферат|доклад|монограф|безопасност|защит|как распознать|обзор)/giu;
+const secretPatterns = [
+  ['закрытый ключ', /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/],
+  ['ключ AWS', /(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])/],
+  ['токен GitHub', /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
+  ['токен OpenAI или Anthropic', /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/],
+  ['токен Slack', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/],
+  ['токен Telegram-бота', /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/],
+  ['ключ Google API', /\bAIza[0-9A-Za-z_-]{35}\b/]
+];
+function findSecret(content) {
+  for (const [name, pattern] of secretPatterns) if (pattern.test(content)) return name;
+  return null;
+}
+const secretFilePattern = /(?:^id_(?:rsa|ed25519)$|\.(?:pem|key|p12|pfx)$|^credentials\.json$|^service-account[\w.-]*\.json$)/i;
 const globalCache = new Map();
 const globalRegex = regex => {
   if (!globalCache.has(regex)) globalCache.set(regex, new RegExp(regex.source, 'giu'));
@@ -113,6 +131,7 @@ export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes =
       const abs = path.join(dir, item.name);
       const rel = path.posix.join(relative, item.name);
       if (item.isSymbolicLink() || item.name.startsWith('.')) stop('Сборка содержит скрытый файл или ссылку.', rel);
+      if (secretFilePattern.test(item.name)) stop('В сборке найден возможный файл с секретом. Уберите его перед публикацией.', rel);
       if (item.isDirectory()) { await walk(abs, rel); continue; }
       if (!item.isFile()) stop('Сборка содержит файл недопустимого типа.', rel);
       filesChecked++;
@@ -122,6 +141,8 @@ export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes =
       const extension = path.extname(item.name).toLowerCase();
       if (textExtensions.has(extension)) {
         const content = await readFile(abs, 'utf8');
+        const secret = findSecret(content);
+        if (secret) stop(`В сборке найден возможный секрет (${secret}). Уберите его перед публикацией.`, rel);
         if (extension === '.html' || extension === '.htm') textFiles.push({ rel, ...htmlContext(content) });
         else textFiles.push({ rel, visible: content, priority: '' });
       } else if (mediaExtensions.has(extension)) mediaFiles.push(rel);

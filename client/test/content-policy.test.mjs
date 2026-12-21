@@ -29,6 +29,34 @@ test('allows an ordinary static site for agent review', async () => {
   } finally { await rm(folder, {recursive:true, force:true}); }
 });
 
+test('does not flag harmless pages in other languages', async () => {
+  const folder = await site('<h1>Willkommen</h1><p>Wir sind ein freundliches Team und helfen Ihnen gern.</p>');
+  try {
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+for (const [name, content, filename] of [
+  ['закрытый ключ', '-----BEGIN RSA PRIVATE KEY-----\nMIIEow==', 'app.js'],
+  ['ключ AWS', 'const key = "AKIAIOSFODNN7EXAMPLE";', 'app.js'],
+  ['токен GitHub', 'const token = "ghp_' + 'a'.repeat(36) + '";', 'app.js'],
+  ['токен OpenAI', 'const key = "sk-proj-' + 'A'.repeat(24) + '";', 'app.js'],
+  ['токен Telegram', 'const token = "123456789:' + 'A'.repeat(35) + '";', 'index.html'],
+  ['файл credentials.json', '{}', 'credentials.json'],
+]) {
+  test(`stops publication on a possible secret: ${name}`, async () => {
+    const folder = await site('<h1>Обычный сайт</h1>');
+    try {
+      await writeFile(path.join(folder, filename), content);
+      await assert.rejects(() => reviewSiteContent(folder), error => {
+        assert.match(error.message, /секрет/i);
+        assert.equal(error.code, undefined);
+        return true;
+      });
+    } finally { await rm(folder, {recursive:true, force:true}); }
+  });
+}
+
 test('does not match banned stems inside ordinary Russian words', async () => {
   const folder = await site([
     '<h1>Мидад</h1>',
@@ -51,6 +79,11 @@ for (const [category, content] of [
   ['наркотики', '<h1>Продажа наркотиков</h1>'],
   ['наркотики', '<p>Героин и кокаин</p>'],
   ['фишинг', '<h1>Phishing portal</h1>'],
+  ['контент для взрослых', '<h1>Pornografie</h1>'],
+  ['оружие', '<h1>Waffen kaufen</h1>'],
+  ['оружие', '<h1>Armes à vendre</h1>'],
+  ['оружие', '<h1>Armas comprar</h1>'],
+  ['наркотики', '<h1>Drogen kaufen</h1>'],
 ]) {
   test(`flags ${category} for automatic moderation`, async () => {
     const folder = await site(content);
