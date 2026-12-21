@@ -29,6 +29,25 @@ test('allows an ordinary static site for agent review', async () => {
   } finally { await rm(folder, {recursive:true, force:true}); }
 });
 
+test('ignores minified JS expressions like 18+Math.random and adult=false flags', async () => {
+  const folder = await site('<title>Kinora — Watch Together</title>');
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'function pick(){return {xPercent:18+Math.random()*64,include_adult:"false",label:"Видео онлайн"}}');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+test('still flags explicit 18+ adult context', async () => {
+  const folder = await site('<h1>18+ видео только для взрослых</h1>');
+  try {
+    await assert.rejects(() => reviewSiteContent(folder), error => {
+      assert.equal(error.code, 'MODERATION_REQUIRED');
+      assert.match(error.message, /контент для взрослых/);
+      return true;
+    });
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
 test('does not flag harmless pages in other languages', async () => {
   const folder = await site('<h1>Willkommen</h1><p>Wir sind ein freundliches Team und helfen Ihnen gern.</p>');
   try {

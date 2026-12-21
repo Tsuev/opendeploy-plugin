@@ -12,8 +12,8 @@ const multilingualIntents = /(?<![\p{L}\p{N}])(?:kaufen|verkauf\p{L}*|preis\p{L}
 const rules = [
   {
     name: 'контент для взрослых',
-    pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+(?!\s*\d)|(?<![\p{L}\p{N}])(?:porn(?:ografie|ograf[ií]a|ographie)|porno|sexshop|webcam\p{L}*|prostitut\p{L}*|escort\p{L}*|putaria)(?![\p{L}\p{N}])/iu,
-    intents: /(?<![\p{L}\p{N}])(?:видео|онлайн|бесплатно|смотреть|чат|услуг|девушк|интим|знакомств|досуг|стрим|модел|взросл)/iu,
+    pattern: /(?<![\p{L}\p{N}])(?:порн|эротик|секс[-\s]?(?:шоп|услуг)|эскорт|вебкам)|\bporn(?:ography)?\b|\bxxx\b|\badult\s*(?:content|site|video)\b|\bsex\s*(?:shop|service|cam)\b|\bescort\b|(?<![\p{L}\p{N}])18\s*\+\s*(?:только|контент|видео|фото|сайт|материал)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:porn(?:ografie|ograf[ií]a|ographie)|porno|sexshop|webcam\p{L}*|prostitut\p{L}*|escort\p{L}*|putaria)(?![\p{L}\p{N}])/iu,
+    intents: /(?<![\p{L}\p{N}])(?:бесплатно|смотреть|чат|услуг|девушк|интим|знакомств|досуг|стрим|модел|взросл)/iu,
     strong: [
       /(?<![\p{L}\p{N}])порно\s*(?:видео|онлайн|бесплатно|сайт|фото|чат|ролик|смотреть)/iu,
       /(?<![\p{L}\p{N}])секс[-\s]?(?:шоп|услуг)/iu,
