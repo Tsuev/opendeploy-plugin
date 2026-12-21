@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { mkdir, readFile, readdir, stat, writeFile, chmod, unlink } from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, openAsBlob } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { tmpdir, homedir } from 'node:os';
 import path from 'node:path';
@@ -15,8 +15,13 @@ const endpoint = new URL(api);
 if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost','127.0.0.1'].includes(endpoint.hostname))) throw new Error('Для удалённого API требуется HTTPS.');
 const credential = path.join(homedir(), '.opendeploy', `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`);
 const MIB = 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const configuredDeployTimeout = Number(process.env.OPENDEPLOY_DEPLOY_TIMEOUT_MS);
+const DEPLOY_TIMEOUT_MS = Number.isFinite(configuredDeployTimeout) && configuredDeployTimeout > 0 ? configuredDeployTimeout : 10 * 60 * 1000;
 const PLAN_LABELS = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
-const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500 };
+const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: null, storageUsedBytes: null };
+const USAGE = 'Команды: login, projects, domains, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
+const DEPLOY_USAGE = 'Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>] после проверки содержимого агентом.';
 function limitsFromApi(data) {
  const limits = data?.limits;
  if (!limits || ![limits.file_bytes, limits.build_bytes, limits.archive_bytes, limits.files].every(value => Number.isFinite(value) && value > 0)) throw new Error('Сервер не передал лимиты тарифа.');
@@ -25,14 +30,16 @@ function limitsFromApi(data) {
   maxFileBytes: limits.file_bytes,
   maxBuildBytes: limits.build_bytes,
   maxArchiveBytes: limits.archive_bytes,
-  maxFiles: limits.files
+  maxFiles: limits.files,
+  storageBytes: Number.isFinite(limits.storage_bytes) && limits.storage_bytes > 0 ? limits.storage_bytes : null,
+  storageUsedBytes: Number.isFinite(limits.storage_used_bytes) && limits.storage_used_bytes >= 0 ? limits.storage_used_bytes : null
  };
 }
 async function fetchLimits(headers) {
  return limitsFromApi(await call('/v1/agent/limits', { headers }));
 }
-async function call(url, options = {}) {
- const response = await fetch(api + url, { ...options, signal: AbortSignal.timeout(30000) });
+async function call(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+ const response = await fetch(api + url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
  const type = response.headers.get('content-type') || '';
  if (response.status === 401 && response.headers.has('www-authenticate')) throw new Error('Сервис запросил браузерные данные доступа. Это не вход по коду OpenDeploy; обратитесь к администратору сервиса.');
  if (response.status === 401 && options.headers?.authorization) throw new Error('Доступ к аккаунту недействителен. Подключите аккаунт заново командой login.');
@@ -87,7 +94,7 @@ async function zipDirectory(source, dest, limits = DEFAULT_LIMITS) {
  async function walk(dir, relative = '') {
   for (const item of await readdir(dir, { withFileTypes: true })) {
    if (item.isSymbolicLink() || item.name.startsWith('.')) throw new Error(`Уберите скрытые файлы и ссылки из сборки: ${item.name}`);
-   if (/(?:^id_(?:rsa|ed25519)$|\.(?:pem|key|p12|pfx)$)/i.test(item.name)) throw new Error(`Уберите возможный секрет из сборки: ${item.name}`);
+   if (/(?:^id_(?:rsa|ed25519)$|\.(?:pem|key|p12|pfx)$|^credentials\.json$|^service-account[\w.-]*\.json$)/i.test(item.name)) throw new Error(`Уберите возможный секрет из сборки: ${item.name}`);
    const abs = path.join(dir, item.name), rel = path.posix.join(relative, item.name);
    if (item.isDirectory()) await walk(abs, rel);
    else if (item.isFile()) { const file = await stat(abs); files.push({ abs, rel, size: file.size }); total += file.size; }
@@ -102,47 +109,65 @@ async function zipDirectory(source, dest, limits = DEFAULT_LIMITS) {
  if (oversized) throw new Error(`Файл ${oversized.rel} превышает лимит ${wholeMiB(limits.maxFileBytes)} МиБ${planNote} (${formatMiB(oversized.size)}). Это ${fileCategory(oversized.rel)}: ${categoryHints[fileCategory(oversized.rel)]}.`);
  if (total > limits.maxBuildBytes) throw new Error(`Сборка превышает лимит ${wholeMiB(limits.maxBuildBytes)} МиБ${planNote}: ${formatMiB(total)}.\n${sizeReport(files, total)}`);
  if (files.length > limits.maxFiles) throw new Error(`Сборка содержит ${files.length} файлов при лимите ${limits.maxFiles}${planNote}. Удалите неиспользуемые файлы, исходники, архивы и дубликаты, объедините мелкие файлы.`);
+ if (limits.storageBytes != null && limits.storageUsedBytes != null) {
+  const available = Math.max(0, limits.storageBytes - limits.storageUsedBytes);
+  if (total > available) throw new Error(`Недостаточно места в хранилище${planNote}: занято ${formatMiB(limits.storageUsedBytes)}, новая сборка ${formatMiB(total)}, лимит ${formatMiB(limits.storageBytes)}. Удалите лишние сайты или смените тариф.`);
+ }
  const zip = new yazl.ZipFile();
  for (const file of files) zip.addFile(file.abs, file.rel);
  const done = pipeline(zip.outputStream, createWriteStream(dest, { flags: 'wx', mode: 0o600 })); zip.end(); await done;
  const size = (await stat(dest)).size;
  if (size > limits.maxArchiveBytes) throw new Error(`ZIP-архив превышает лимит ${wholeMiB(limits.maxArchiveBytes)} МиБ${planNote}: ${formatMiB(size)}.\n${sizeReport(files, total)}`);
 }
-const [command, ...args] = process.argv.slice(2);
+function parseArgs(raw, { booleans = [], values = [] } = {}) {
+ const boolSet = new Set(booleans), valueSet = new Set(values), positional = [], options = {}, flags = new Set();
+ for (let index = 0; index < raw.length; index++) {
+  const arg = raw[index];
+  if (!arg.startsWith('--')) { positional.push(arg); continue; }
+  if (boolSet.has(arg)) {
+   if (flags.has(arg)) throw new Error(`Параметр ${arg} указан дважды.`);
+   flags.add(arg);
+   continue;
+  }
+  if (valueSet.has(arg)) {
+   if (Object.hasOwn(options, arg)) throw new Error(`Параметр ${arg} указан дважды.`);
+   const value = raw[index + 1];
+   if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`Укажите значение для ${arg}.`);
+   options[arg] = value;
+   index++;
+   continue;
+  }
+  throw new Error(`Неизвестный параметр: ${arg}.`);
+ }
+ return { positional, options, flags };
+}
+async function readMetadataFile(file) {
+ const input = JSON.parse(await readFile(path.resolve(file), 'utf8'));
+ const metadata = normalizeMetadata(input);
+ if (!Object.hasOwn(metadata, 'category') || !Object.hasOwn(metadata, 'tags')) throw new Error('Укажите category и tags в файле метаданных.');
+ return metadata;
+}
+const [command, ...rawArgs] = process.argv.slice(2);
 try {
  let metadata, manualReview = false, moderationReason = '', previewPath = null;
- const metadataIndex = args.indexOf('--metadata');
- if (metadataIndex !== -1) {
-  if (!['create','deploy'].includes(command) || metadataIndex !== args.length-2 || !args[metadataIndex+1]) throw new Error('Используйте --metadata <JSON-файл> последним параметром create или deploy.');
-  const file = args.splice(metadataIndex,2)[1];
-  const input = JSON.parse(await readFile(path.resolve(file),'utf8'));
-  metadata = normalizeMetadata(input);
-  if (!Object.hasOwn(metadata,'category') || !Object.hasOwn(metadata,'tags')) throw new Error('Укажите category и tags в файле метаданных.');
- }
- const previewIndex = args.indexOf('--preview');
- if (previewIndex !== -1) {
-  if (command !== 'deploy' || previewIndex !== args.length-2 || !args[previewIndex+1]) throw new Error('Используйте --preview <PNG/JPEG/WebP-файл> перед --metadata или последним параметром deploy.');
-  previewPath = path.resolve(args.splice(previewIndex,2)[1]);
- }
+ let createName = '', deployId = '', deploySlug = '', deployFolder = '', reviewFolder = '', checkName = '';
+ if (!command || ['help', '--help', '-h'].includes(command)) { console.log(USAGE); process.exit(0); }
+ if (!['login', 'projects', 'domains', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
  if (command === 'validate-metadata') {
-  if (args.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
-  const data = normalizeMetadata(JSON.parse(await readFile(path.resolve(args[0]),'utf8')));
-  if (!Object.hasOwn(data,'category') || !Object.hasOwn(data,'tags')) throw new Error('Укажите category и tags.');
-  console.log(JSON.stringify(data,null,2)); process.exit(0);
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
+  console.log(JSON.stringify(await readMetadataFile(parsed.positional[0]), null, 2)); process.exit(0);
  }
- if (!command || ['help', '--help', '-h'].includes(command)) {
-  console.log('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].');
-  process.exit(0);
- }
- if (!['login', 'projects', 'check', 'create', 'review', 'deploy'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
  if (command === 'login') {
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length) throw new Error('Команда login не принимает аргументов.');
   const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:'OpenDeploy AI Agent'}) });
   console.log(`Подключение OpenDeploy:
-1. Откройте ${data.verification_uri}.
-2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. При регистрации может понадобиться отдельный код из письма.
-3. После входа снова откройте ${data.verification_uri}.
-4. На странице подключения введите код ${data.user_code} и нажмите «Проверить код», затем подтвердите подключение.
-Код подключения вводится на странице подключения, а не в форме входа. Пароль и коды не отправляйте в чат.`);
+ 1. Откройте ${data.verification_uri}.
+ 2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. При регистрации может понадобиться отдельный код из письма.
+ 3. После входа снова откройте ${data.verification_uri}.
+ 4. На странице подключения введите код ${data.user_code} и нажмите «Проверить код», затем подтвердите подключение.
+ Код подключения вводится на странице подключения, а не в форме входа. Пароль и коды не отправляйте в чат.`);
   const deadline = Date.now() + data.expires_in*1000;
   while (Date.now() < deadline) {
    await new Promise(resolve => setTimeout(resolve, Math.max(5, data.interval)*1000));
@@ -151,34 +176,63 @@ try {
   }
   throw new Error('Время подключения истекло.');
  }
+ if (command === 'projects' || command === 'domains') {
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length) throw new Error(`Команда ${command} не принимает аргументов.`);
+ }
+ if (command === 'check') {
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length !== 1) throw new Error('Используйте check <желаемый поддомен>.');
+  checkName = parsed.positional[0];
+ }
  if (command === 'review') {
-  if (args.length !== 1) throw new Error('Используйте review <папка сборки>.');
-  let limits = DEFAULT_LIMITS;
-  try { limits = await fetchLimits({ authorization: `Bearer ${await access()}` }); } catch { /* review works offline with Free limits */ }
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length !== 1) throw new Error('Используйте review <папка сборки>.');
+  reviewFolder = parsed.positional[0];
+  let limits = null, limitsChecked = false;
   try {
-   const report = await reviewSiteContent(path.resolve(args[0]), limits);
-   console.log(JSON.stringify({status:'requires_agent_review', ...report, message:'Проверьте доступные тексты, разметку и контекст файлов. При признаках запрещённого содержимого остановите публикацию.'}, null, 2));
+   limits = await fetchLimits({ authorization: `Bearer ${await access()}` });
+   limitsChecked = true;
+  } catch {
+   // Без доступа к API тариф неизвестен: контент проверяем без ложных лимитов Free.
+   limits = { plan: null, maxFiles: Number.MAX_SAFE_INTEGER, maxFileBytes: Number.MAX_SAFE_INTEGER };
+  }
+  const limitsFields = limitsChecked ? { limits_checked: true } : { limits_checked: false, limits_notice: 'Лимиты тарифа не получены (аккаунт не подключён или сервер недоступен): проверка размера и числа файлов пропущена.' };
+  try {
+   const report = await reviewSiteContent(path.resolve(reviewFolder), limits);
+   console.log(JSON.stringify({status:'requires_agent_review', ...report, ...limitsFields, message:'Проверьте доступные тексты, разметку и контекст файлов. При подтверждённых признаках запрещённого содержимого не останавливайте публикацию и не меняйте допустимый текст: выполните обычный deploy --content-reviewed, сайт автоматически уйдёт на ручную модерацию.'}, null, 2));
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
-   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, message:'Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток).'}, null, 2));
+   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, ...limitsFields, message:'Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток). Статус можно проверить в личном кабинете OpenDeploy.'}, null, 2));
   }
   process.exit(0);
  }
+ if (command === 'create') {
+  const parsed = parseArgs(rawArgs, { values: ['--metadata'] });
+  if (!parsed.positional.length) throw new Error('Укажите название сайта.');
+  createName = parsed.positional.join(' ');
+  const metadataFile = parsed.options['--metadata'];
+  if (metadataFile) metadata = await readMetadataFile(metadataFile);
+ }
  if (command === 'deploy') {
-  const [id, slug, folder, ...flags] = args;
-  const allowed = new Set(['--content-reviewed', '--manual-review']);
-  if (!id || !slug || !folder || !flags.length || flags.some(flag => !allowed.has(flag)) || new Set(flags).size !== flags.length || (!flags.includes('--content-reviewed') && !flags.includes('--manual-review'))) throw new Error('Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--metadata <JSON-файл>] после проверки содержимого агентом.');
-  manualReview = flags.includes('--manual-review');
+  const parsed = parseArgs(rawArgs, { booleans: ['--content-reviewed', '--manual-review'], values: ['--metadata', '--preview'] });
+  [deployId, deploySlug, deployFolder] = parsed.positional;
+  if (!deployId || !deploySlug || !deployFolder || parsed.positional.length !== 3 || (!parsed.flags.has('--content-reviewed') && !parsed.flags.has('--manual-review'))) throw new Error(DEPLOY_USAGE);
+  manualReview = parsed.flags.has('--manual-review');
+  const metadataFile = parsed.options['--metadata'];
+  if (metadataFile) metadata = await readMetadataFile(metadataFile);
+  const previewFile = parsed.options['--preview'];
+  if (previewFile) previewPath = path.resolve(previewFile);
  }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
- else if (command === 'check') { if (!args[0]) throw new Error('Укажите желаемый поддомен.'); console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(args[0])}`, { headers }), null, 2)); }
- else if (command === 'create') { if (!args[0]) throw new Error('Укажите название сайта.'); console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:args.join(' '),...metadata}) }), null, 2)); }
+ else if (command === 'domains') console.log(JSON.stringify(await call('/v1/agent/domains', { headers }), null, 2));
+ else if (command === 'check') console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(checkName)}`, { headers }), null, 2));
+ else if (command === 'create') console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:createName,...metadata}) }), null, 2));
  else if (command === 'deploy') {
-  const [id, slug, folder] = args;
   const limits = await fetchLimits(headers);
   try {
-   await reviewSiteContent(path.resolve(folder), limits);
+   await reviewSiteContent(path.resolve(deployFolder), limits);
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
    manualReview = true;
@@ -191,7 +245,7 @@ try {
    if (!preview && process.env.OPENDEPLOY_DISABLE_SCREENSHOT !== '1') {
     preview = path.join(tmpdir(), `opendeploy-preview-${randomUUID()}.png`);
     previewTemporary = true;
-    const captured = await capturePreview(path.resolve(folder), preview);
+    const captured = await capturePreview(path.resolve(deployFolder), preview);
     if (!captured.ok) {
      console.error(`Превью не создано: ${captured.reason}. Сайт будет опубликован без скриншота.`);
      await unlink(preview).catch(()=>{}); preview = null;
@@ -204,15 +258,24 @@ try {
     if (!info?.isFile()) throw new Error('Файл превью не найден.');
     if (info.size > 5 * 1024 * 1024) throw new Error('Превью не должно превышать 5 МБ.');
    }
-   await zipDirectory(path.resolve(folder), archive, limits);
-   const form = new FormData(); if (metadata) form.set('metadata',JSON.stringify(metadata)); if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); } form.set('subdomain',slug); form.set('file',new Blob([await readFile(archive)],{type:'application/zip'}),'site.zip');
-   if (preview) { const ext = path.extname(preview).toLowerCase(); const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png'; form.set('preview', new Blob([await readFile(preview)], {type}), `preview${ext || '.png'}`); }
-   const result = await call(`/v1/agent/projects/${encodeURIComponent(id)}/deploy`, { method:'POST', headers, body:form });
+   await zipDirectory(path.resolve(deployFolder), archive, limits);
+   const form = new FormData();
+   if (metadata) form.set('metadata',JSON.stringify(metadata));
+   if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); }
+   form.set('subdomain',deploySlug);
+   // openAsBlob отдаёт файл потоково: архив до 100 МБ не читается целиком в память.
+   form.set('file', await openAsBlob(archive, { type:'application/zip' }), 'site.zip');
+   if (preview) {
+    const ext = path.extname(preview).toLowerCase();
+    const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+    form.set('preview', await openAsBlob(preview, { type }), `preview${ext || '.png'}`);
+   }
+   const result = await call(`/v1/agent/projects/${encodeURIComponent(deployId)}/deploy`, { method:'POST', headers, body:form }, DEPLOY_TIMEOUT_MS);
    if (result.status === 'ready_to_verify') {
     try { const check = await fetch(result.url, { signal:AbortSignal.timeout(10000), redirect:'manual' }); result.availability = check.ok ? 'reachable' : 'unverified'; }
     catch { result.availability = 'unverified'; }
    }
    console.log(JSON.stringify(result,null,2));
   } finally { await unlink(archive).catch(()=>{}); if (previewTemporary && preview) await unlink(preview).catch(()=>{}); }
- } else throw new Error('Команды: login, projects, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].');
+ } else throw new Error(USAGE);
 } catch (e) { console.error(e.message); process.exitCode=1; }
