@@ -116,8 +116,8 @@ async function serveDirectory(root) {
   };
 }
 
-/** Аргументы headless-браузера для превью; внешняя сеть по умолчанию закрыта. */
-export function chromiumArgs({ profile, destination, url, allowNetwork = false }) {
+/** Аргументы headless-браузера для превью. */
+export function chromiumArgs({ profile, destination, url }) {
   return [
     '--headless=new',
     '--disable-gpu',
@@ -127,20 +127,19 @@ export function chromiumArgs({ profile, destination, url, allowNetwork = false }
     '--window-size=1200,1200',
     '--force-device-scale-factor=1',
     '--virtual-time-budget=5000',
-    ...(allowNetwork ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']),
     `--user-data-dir=${profile}`,
     `--screenshot=${destination}`,
     url
   ];
 }
 
-export async function capturePreview(source, destination, { env = process.env, timeoutMs = 25000, allowNetwork = env.OPENDEPLOY_PREVIEW_ALLOW_NETWORK === '1' } = {}) {
+export async function capturePreview(source, destination, { env = process.env, timeoutMs = 25000 } = {}) {
   const browser = await findBrowser(env);
   if (!browser) return { ok: false, reason: 'не найден Chrome, Chromium или Edge; задайте путь в OPENDEPLOY_BROWSER' };
   const site = await serveDirectory(source);
   const profile = await mkdtemp(path.join(tmpdir(), 'opendeploy-chrome-'));
   try {
-    const args = chromiumArgs({ profile, destination, url: site.url, allowNetwork });
+    const args = chromiumArgs({ profile, destination, url: site.url });
     const code = await new Promise(resolve => {
       let settled = false;
       const finish = value => {
