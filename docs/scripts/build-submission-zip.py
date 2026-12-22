@@ -23,19 +23,17 @@ FILES = [
     "skills/opendeploy/references/project-metadata.md",
     "client/package.json",
     "client/package-lock.json",
+    "client/vendor/README.md",
+    "client/vendor/buffer-crc32.cjs",
+    "client/vendor/buffer-crc32.LICENSE",
+    "client/vendor/yazl/index.js",
+    "client/vendor/yazl/package.json",
+    "client/vendor/yazl/LICENSE",
 ]
-DEPENDENCIES = ("yazl", "buffer-crc32")
 
 
 def main() -> None:
     paths = [ROOT / name for name in FILES]
-    for package in DEPENDENCIES:
-        folder = ROOT / "client" / "node_modules" / package
-        if not folder.is_dir():
-            raise SystemExit(
-                f"Missing {folder}. Run npm ci --ignore-scripts --prefix client first."
-            )
-        paths.extend(path for path in folder.rglob("*") if path.is_file())
 
     if any(not path.is_file() or path.is_symlink() for path in paths):
         raise SystemExit("A required file is missing or is a symbolic link.")

@@ -4,7 +4,7 @@ import { createWriteStream, openAsBlob } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { tmpdir, homedir } from 'node:os';
 import path from 'node:path';
-import yazl from 'yazl';
+import yazl from '../vendor/yazl/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeMetadata } from './project-metadata.mjs';
 import { reviewSiteContent } from './content-policy.mjs';
@@ -38,11 +38,38 @@ function limitsFromApi(data) {
 async function fetchLimits(headers) {
  return limitsFromApi(await call('/v1/agent/limits', { headers }));
 }
+const TRANSIENT_NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+function networkError(url, error) {
+ const cause = error?.cause;
+ const code = cause?.code || error?.code || '';
+ const detail = cause?.message || error?.message || String(error);
+ if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new Error(`Не удалось найти домен ${new URL(url).host} (DNS: ${code}). Проверьте интернет, DNS/VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox). API: ${api}.`);
+ if (error?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') return new Error(`Превышено время ожидания ответа от ${api}${code ? ` (${code})` : ''}. Проверьте подключение к интернету или разрешите сетевой доступ командам агента.`);
+ return new Error(`Сетевая ошибка при обращении к ${api}: ${detail}${code ? ` (${code})` : ''}. Проверьте подключение к интернету, VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox).`);
+}
+function isTransientNetworkError(error) {
+ const code = error?.cause?.code || error?.code;
+ return error?.name === 'TimeoutError' || TRANSIENT_NETWORK_CODES.has(code);
+}
 async function call(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
- const response = await fetch(api + url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+ const { retryNetwork = true, ...fetchOptions } = options;
+ const attempts = retryNetwork ? 3 : 1;
+ let response;
+ for (let attempt = 1; ; attempt++) {
+  try {
+   response = await fetch(api + url, { ...fetchOptions, signal: AbortSignal.timeout(timeoutMs) });
+   break;
+  } catch (error) {
+   if (attempt < attempts && isTransientNetworkError(error)) {
+    await new Promise(resolve => setTimeout(resolve, attempt * 400));
+    continue;
+   }
+   throw networkError(url, error);
+  }
+ }
  const type = response.headers.get('content-type') || '';
  if (response.status === 401 && response.headers.has('www-authenticate')) throw new Error('Сервис запросил браузерные данные доступа. Это не вход по коду OpenDeploy; обратитесь к администратору сервиса.');
- if (response.status === 401 && options.headers?.authorization) throw new Error('Доступ к аккаунту недействителен. Подключите аккаунт заново командой login.');
+ if (response.status === 401 && fetchOptions.headers?.authorization) throw new Error('Доступ к аккаунту недействителен. Подключите аккаунт заново командой login.');
  if (!type.includes('application/json')) throw new Error(`Сервис вернул HTTP ${response.status} без JSON. Проверьте адрес API и настройки доступа.`);
  const data = await response.json();
  if (!response.ok && response.status !== 202) throw new Error(data.message || `HTTP ${response.status}`);
@@ -50,7 +77,7 @@ async function call(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
 }
 async function access() {
  try { const item = JSON.parse(await readFile(credential, 'utf8')); if (typeof item.access_token !== 'string') throw Error(); return item.access_token; }
- catch { throw new Error('Сначала подключите аккаунт командой login.'); }
+ catch { throw new Error(`Сначала подключите аккаунт командой login. Не найден или повреждён файл доступа ${credential} для API ${api}.`); }
 }
 const formatMiB = bytes => `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
 const fileCategory = rel => {
@@ -270,7 +297,7 @@ try {
     const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
     form.set('preview', await openAsBlob(preview, { type }), `preview${ext || '.png'}`);
    }
-   const result = await call(`/v1/agent/projects/${encodeURIComponent(deployId)}/deploy`, { method:'POST', headers, body:form }, DEPLOY_TIMEOUT_MS);
+   const result = await call(`/v1/agent/projects/${encodeURIComponent(deployId)}/deploy`, { method:'POST', headers, body:form, retryNetwork:false }, DEPLOY_TIMEOUT_MS);
    if (result.status === 'ready_to_verify') {
     try { const check = await fetch(result.url, { signal:AbortSignal.timeout(10000), redirect:'manual' }); result.availability = check.ok ? 'reachable' : 'unverified'; }
     catch { result.availability = 'unverified'; }

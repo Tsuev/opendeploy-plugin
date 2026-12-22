@@ -126,3 +126,44 @@ test('deploy accepts flags and options in any order', async () => {
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('projects explains which credential file was expected', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-no-credential-'));
+  try {
+    const api = 'http://127.0.0.1:9';
+    const name = `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`;
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'projects'], {
+        env: { ...process.env, HOME: folder, OPENDEPLOY_API: api }
+      }),
+      error => {
+        assert.match(error.stderr, /Сначала подключите аккаунт командой login/);
+        assert.ok(error.stderr.includes(path.join(folder, '.opendeploy', name)));
+        assert.ok(error.stderr.includes(api));
+        return true;
+      }
+    );
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('projects reports network failures with API and sandbox guidance', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-network-error-'));
+  try {
+    const api = 'http://127.0.0.1:9';
+    await writeCredential(folder, api);
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'projects'], {
+        env: { ...process.env, HOME: folder, OPENDEPLOY_API: api }
+      }),
+      error => {
+        assert.match(error.stderr, /Сетевая ошибка при обращении к http:\/\/127\.0\.0\.1:9/);
+        assert.match(error.stderr, /разрешите сетевой доступ/);
+        return true;
+      }
+    );
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
