@@ -189,12 +189,12 @@ try {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length) throw new Error('Команда login не принимает аргументов.');
   const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:'OpenDeploy AI Agent'}) });
+  const connectLink = new URL(data.verification_uri); connectLink.searchParams.set('code', data.user_code);
   console.log(`Подключение OpenDeploy:
- 1. Откройте ${data.verification_uri}.
- 2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. При регистрации может понадобиться отдельный код из письма.
- 3. После входа снова откройте ${data.verification_uri}.
- 4. На странице подключения введите код ${data.user_code} и нажмите «Проверить код», затем подтвердите подключение.
- Код подключения вводится на странице подключения, а не в форме входа. Пароль и коды не отправляйте в чат.`);
+ 1. Откройте ${connectLink.toString()}.
+ 2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. После регистрации вы автоматически вернётесь на страницу подключения, а код ${data.user_code} уже будет подставлен в поле.
+ 3. Нажмите «Проверить код» и подтвердите подключение.
+ Код подключения вводится только на странице подключения, а не в форме входа и не вместо кода из письма при регистрации. Пароль и коды не отправляйте в чат.`);
   const deadline = Date.now() + data.expires_in*1000;
   while (Date.now() < deadline) {
    await new Promise(resolve => setTimeout(resolve, Math.max(5, data.interval)*1000));
