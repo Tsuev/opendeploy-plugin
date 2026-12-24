@@ -167,3 +167,52 @@ test('projects reports network failures with API and sandbox guidance', async ()
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('network diagnostic is queued and delivered after the connection recovers', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-diagnostics-'));
+  let mode = 'drop';
+  let diagnosticBody = null;
+  const paths = [];
+  const server = createServer(async (req, res) => {
+    paths.push(req.url);
+    if (req.url === '/v1/agent/diagnostics') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      diagnosticBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(202, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ accepted: diagnosticBody.events.length }));
+      return;
+    }
+    if (mode === 'drop') { req.socket.destroy(); return; }
+    if (req.url === '/v1/agent/projects') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ projects: [] }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'NOT_FOUND', message: 'Not found' }));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    await writeCredential(folder, api);
+    const env = { ...process.env, HOME: folder, OPENDEPLOY_API: api };
+    await assert.rejects(() => exec(process.execPath, [cli, 'projects'], { env }), /Сетевая ошибка/);
+    assert.equal(paths.filter(item => item === '/v1/agent/diagnostics').length, 0);
+    mode = 'normal';
+    const result = await exec(process.execPath, [cli, 'projects'], { env });
+    assert.deepEqual(JSON.parse(result.stdout), { projects: [] });
+    assert.ok(diagnosticBody);
+    assert.equal(diagnosticBody.events.length, 1);
+    assert.equal(diagnosticBody.events[0].category, 'network');
+    assert.equal(diagnosticBody.events[0].command, 'projects');
+    assert.ok(paths.indexOf('/v1/agent/diagnostics') < paths.lastIndexOf('/v1/agent/projects'));
+    const third = await exec(process.execPath, [cli, 'projects'], { env });
+    assert.deepEqual(JSON.parse(third.stdout), { projects: [] });
+    assert.equal(paths.filter(item => item === '/v1/agent/diagnostics').length, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, { recursive: true, force: true });
+  }
+});

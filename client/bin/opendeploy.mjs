@@ -13,7 +13,83 @@ import { capturePreview } from './preview.mjs';
 const api = (process.env.OPENDEPLOY_API || 'https://app.opendeploy.ru').replace(/\/$/, '');
 const endpoint = new URL(api);
 if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost','127.0.0.1'].includes(endpoint.hostname))) throw new Error('Для удалённого API требуется HTTPS.');
-const credential = path.join(homedir(), '.opendeploy', `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`);
+const apiHash = createHash('sha256').update(api).digest('hex').slice(0, 16);
+const credential = path.join(homedir(), '.opendeploy', `${apiHash}.json`);
+const diagnosticsQueue = path.join(homedir(), '.opendeploy', `diagnostics-${apiHash}.json`);
+function detectAgentName() {
+ const explicit = String(process.env.OPENDEPLOY_AGENT_NAME || '').trim();
+ if (explicit) return explicit.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 80);
+ const signals = [
+  [process.env.CLAUDECODE || process.env.CLAUDE_CODE || process.env.CLAUDE_CODE_ENTRYPOINT, 'Claude Code'],
+  [process.env.CODEX_SANDBOX || process.env.CODEX_HOME || process.env.CODEX_CI, 'Codex'],
+  [process.env.CURSOR_AGENT || process.env.CURSOR_TRACE_ID, 'Cursor'],
+  [process.env.OPENCODE_SESSION_ID || process.env.OPENCODE, 'OpenCode']
+ ];
+ for (const [active, name] of signals) if (active) return name;
+ return 'OpenDeploy AI Agent';
+}
+const AGENT_NAME = detectAgentName();
+function diagnosticMessage(value) {
+ return String(value || 'Ошибка CLI')
+  .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>')
+  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
+  .replace(/(?:Bearer\s+)?[A-Za-z0-9_-]{32,}/g, '<token>')
+  .replace(/https?:\/\/[^\s"'<>]+/gi, '<url>')
+  .replace(/(?:[A-Za-z]:\\|\/(?:Users|home|root|tmp|var|opt|private)\/)[^\s"'<>]+/g, '<path>')
+  .replace(/\s+/g, ' ')
+  .trim().slice(0, 300);
+}
+async function readDiagnostics() {
+ try {
+  const data = JSON.parse(await readFile(diagnosticsQueue, 'utf8'));
+  return Array.isArray(data?.events) ? data.events.filter(item => item && typeof item === 'object') : [];
+ } catch { return []; }
+}
+async function writeDiagnostics(events) {
+ try {
+  await mkdir(path.dirname(diagnosticsQueue), { recursive: true, mode: 0o700 });
+  if (!events.length) { await unlink(diagnosticsQueue).catch(() => {}); return; }
+  await writeFile(diagnosticsQueue, JSON.stringify({ events: events.slice(-50) }), { mode: 0o600 });
+  await chmod(diagnosticsQueue, 0o600).catch(() => {});
+ } catch { /* очередь диагностики не должна ломать CLI */ }
+}
+async function queueDiagnostic({ category = 'cli', code = 'CLI_ERROR', message = '', command = '' }) {
+ try {
+  const events = await readDiagnostics();
+  events.push({
+   event_id: randomUUID(),
+   occurred_at: new Date().toISOString(),
+   category,
+   code: String(code || 'CLI_ERROR').toUpperCase().replace(/[^A-Z0-9_.:-]/g, '_').slice(0, 60) || 'CLI_ERROR',
+   message: diagnosticMessage(message),
+   command: /^[a-z-]{1,30}$/i.test(command || '') ? command : undefined
+  });
+  await writeDiagnostics(events);
+ } catch { /* игнорируем */ }
+}
+async function flushDiagnostics(token = '') {
+ try {
+  const events = await readDiagnostics();
+  if (!events.length) return;
+  const sent = [];
+  for (let index = 0; index < events.length; index += 10) {
+   const batch = events.slice(index, index + 10);
+   const headers = { 'content-type': 'application/json' };
+   if (token) headers.authorization = `Bearer ${token}`;
+   const response = await fetch(`${api}/v1/agent/diagnostics`, {
+    method: 'POST', headers, body: JSON.stringify({ events: batch }), signal: AbortSignal.timeout(5000)
+   });
+   if (!response.ok) break;
+   sent.push(...batch);
+  }
+  if (sent.length) {
+   const sentIds = new Set(sent.map(item => item.event_id));
+   const left = (await readDiagnostics()).filter(item => !sentIds.has(item.event_id));
+   await writeDiagnostics(left);
+  }
+ } catch { /* повторим при следующем запуске */ }
+}
 const MIB = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const configuredDeployTimeout = Number(process.env.OPENDEPLOY_DEPLOY_TIMEOUT_MS);
@@ -39,13 +115,20 @@ async function fetchLimits(headers) {
  return limitsFromApi(await call('/v1/agent/limits', { headers }));
 }
 const TRANSIENT_NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+function diagnosticError(message, category, code) {
+ const error = new Error(message);
+ error.diagnosticCategory = category;
+ error.diagnosticCode = code;
+ return error;
+}
 function networkError(url, error) {
  const cause = error?.cause;
  const code = cause?.code || error?.code || '';
  const detail = cause?.message || error?.message || String(error);
- if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new Error(`Не удалось найти домен ${new URL(url).host} (DNS: ${code}). Проверьте интернет, DNS/VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox). API: ${api}.`);
- if (error?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') return new Error(`Превышено время ожидания ответа от ${api}${code ? ` (${code})` : ''}. Проверьте подключение к интернету или разрешите сетевой доступ командам агента.`);
- return new Error(`Сетевая ошибка при обращении к ${api}: ${detail}${code ? ` (${code})` : ''}. Проверьте подключение к интернету, VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox).`);
+ const diagnosticCode = error?.name === 'TimeoutError' && !code ? 'TIMEOUT' : (code || 'NETWORK_ERROR');
+ if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return diagnosticError(`Не удалось найти домен ${new URL(url).host} (DNS: ${code}). Проверьте интернет, DNS/VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox). API: ${api}.`, 'network', diagnosticCode);
+ if (error?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') return diagnosticError(`Превышено время ожидания ответа от ${api}${code ? ` (${code})` : ''}. Проверьте подключение к интернету или разрешите сетевой доступ командам агента.`, 'network', diagnosticCode);
+ return diagnosticError(`Сетевая ошибка при обращении к ${api}: ${detail}${code ? ` (${code})` : ''}. Проверьте подключение к интернету, VPN/файрвол или разрешите сетевой доступ командам агента (в Codex — вне sandbox).`, 'network', diagnosticCode);
 }
 function isTransientNetworkError(error) {
  const code = error?.cause?.code || error?.code;
@@ -68,16 +151,17 @@ async function call(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
  }
  const type = response.headers.get('content-type') || '';
- if (response.status === 401 && response.headers.has('www-authenticate')) throw new Error('Сервис запросил браузерные данные доступа. Это не вход по коду OpenDeploy; обратитесь к администратору сервиса.');
- if (response.status === 401 && fetchOptions.headers?.authorization) throw new Error('Доступ к аккаунту недействителен. Подключите аккаунт заново командой login.');
- if (!type.includes('application/json')) throw new Error(`Сервис вернул HTTP ${response.status} без JSON. Проверьте адрес API и настройки доступа.`);
+ const serverError = message => { const error = new Error(message); error._serverReported = true; return error; };
+ if (response.status === 401 && response.headers.has('www-authenticate')) throw serverError('Сервис запросил браузерные данные доступа. Это не вход по коду OpenDeploy; обратитесь к администратору сервиса.');
+ if (response.status === 401 && fetchOptions.headers?.authorization) throw serverError('Доступ к аккаунту недействителен. Подключите аккаунт заново командой login.');
+ if (!type.includes('application/json')) throw diagnosticError(`Сервис вернул HTTP ${response.status} без JSON. Проверьте адрес API и настройки доступа.`, 'network', `HTTP_${response.status}`);
  const data = await response.json();
- if (!response.ok && response.status !== 202) throw new Error(data.message || `HTTP ${response.status}`);
+ if (!response.ok && response.status !== 202) throw serverError(data.message || `HTTP ${response.status}`);
  return data;
 }
 async function access() {
  try { const item = JSON.parse(await readFile(credential, 'utf8')); if (typeof item.access_token !== 'string') throw Error(); return item.access_token; }
- catch { throw new Error(`Сначала подключите аккаунт командой login. Не найден или повреждён файл доступа ${credential} для API ${api}.`); }
+ catch { throw diagnosticError(`Сначала подключите аккаунт командой login. Не найден или повреждён файл доступа ${credential} для API ${api}.`, 'auth', 'NOT_CONNECTED'); }
 }
 const formatMiB = bytes => `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
 const fileCategory = rel => {
@@ -188,7 +272,7 @@ try {
  if (command === 'login') {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length) throw new Error('Команда login не принимает аргументов.');
-  const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:'OpenDeploy AI Agent'}) });
+  const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:AGENT_NAME}) });
   const connectLink = new URL(data.verification_uri); connectLink.searchParams.set('code', data.user_code);
   console.log(`Подключение OpenDeploy:
  1. Откройте ${connectLink.toString()}.
@@ -199,7 +283,7 @@ try {
   while (Date.now() < deadline) {
    await new Promise(resolve => setTimeout(resolve, Math.max(5, data.interval)*1000));
    const result = await call('/v1/auth/device/token', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({device_code:data.device_code}) });
-   if (result.access_token) { await mkdir(path.dirname(credential), { recursive:true, mode:0o700 }); await writeFile(credential, JSON.stringify(result), { mode:0o600 }); await chmod(credential,0o600); console.log('Аккаунт подключён.'); process.exit(0); }
+   if (result.access_token) { await mkdir(path.dirname(credential), { recursive:true, mode:0o700 }); await writeFile(credential, JSON.stringify(result), { mode:0o600 }); await chmod(credential,0o600); await flushDiagnostics(result.access_token); console.log('Аккаунт подключён.'); process.exit(0); }
   }
   throw new Error('Время подключения истекло.');
  }
@@ -252,6 +336,7 @@ try {
   if (previewFile) previewPath = path.resolve(previewFile);
  }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
+ await flushDiagnostics(accessToken);
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
  else if (command === 'domains') console.log(JSON.stringify(await call('/v1/agent/domains', { headers }), null, 2));
  else if (command === 'check') console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(checkName)}`, { headers }), null, 2));
@@ -305,4 +390,15 @@ try {
    console.log(JSON.stringify(result,null,2));
   } finally { await unlink(archive).catch(()=>{}); if (previewTemporary && preview) await unlink(preview).catch(()=>{}); }
  } else throw new Error(USAGE);
-} catch (e) { console.error(e.message); process.exitCode=1; }
+} catch (e) {
+ console.error(e.message);
+ process.exitCode=1;
+ if (!e?._serverReported && command && !['help','--help','-h'].includes(command)) {
+  await queueDiagnostic({
+   category: e?.diagnosticCategory || (command === 'login' ? 'auth' : 'cli'),
+   code: e?.diagnosticCode || 'CLI_ERROR',
+   message: e?.message || String(e),
+   command
+  });
+ }
+}
