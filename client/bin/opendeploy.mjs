@@ -15,20 +15,71 @@ const endpoint = new URL(api);
 if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost','127.0.0.1'].includes(endpoint.hostname))) throw new Error('Для удалённого API требуется HTTPS.');
 const apiHash = createHash('sha256').update(api).digest('hex').slice(0, 16);
 const credential = path.join(homedir(), '.opendeploy', `${apiHash}.json`);
+const pendingFile = path.join(homedir(), '.opendeploy', `pending-${apiHash}.json`);
 const diagnosticsQueue = path.join(homedir(), '.opendeploy', `diagnostics-${apiHash}.json`);
-function detectAgentName() {
- const explicit = String(process.env.OPENDEPLOY_AGENT_NAME || '').trim();
- if (explicit) return explicit.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 80);
- const signals = [
-  [process.env.CLAUDECODE || process.env.CLAUDE_CODE || process.env.CLAUDE_CODE_ENTRYPOINT, 'Claude Code'],
-  [process.env.CODEX_SANDBOX || process.env.CODEX_HOME || process.env.CODEX_CI, 'Codex'],
-  [process.env.CURSOR_AGENT || process.env.CURSOR_TRACE_ID, 'Cursor'],
-  [process.env.OPENCODE_SESSION_ID || process.env.OPENCODE, 'OpenCode']
- ];
- for (const [active, name] of signals) if (active) return name;
- return 'OpenDeploy AI Agent';
+function slugifySource(value) {
+ return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'ai_agent';
 }
-const AGENT_NAME = detectAgentName();
+function looksLikeChatGpt() {
+ const explicit = ['CHATGPT', 'CHATGPT_APP', 'CHATGPT_DESKTOP', 'CHATGPT_SESSION_ID', 'OPENAI_CHATGPT'];
+ if (explicit.some(key => process.env[key])) return true;
+ const app = `${process.env.__CFBundleIdentifier || ''} ${process.env.TERM_PROGRAM || ''}`;
+ if (/chatgpt|com\.openai/i.test(app)) return true;
+ for (const [key, value] of Object.entries(process.env)) {
+  if (/^CHATGPT/i.test(key)) return true;
+  if (typeof value === 'string' && /chatgpt/i.test(value) && /(APP|HOME|PATH|BUNDLE|TERM|PROGRAM|EXECUTOR|HOST|CLIENT)/i.test(key)) return true;
+ }
+ return false;
+}
+function detectAgentIdentity() {
+ if (looksLikeChatGpt()) return { name: 'ChatGPT', source: 'chatgpt' };
+ const signals = [
+  [process.env.CLAUDECODE || process.env.CLAUDE_CODE || process.env.CLAUDE_CODE_ENTRYPOINT, 'Claude Code', 'claude'],
+  // ChatGPT desktop и Codex CLI используют один плагинный рантайм, поэтому
+  // объединяем их в utm_source=chatgpt, а точный клиент сохраняем в utm_content.
+  [process.env.CODEX_SANDBOX || process.env.CODEX_HOME || process.env.CODEX_CI, 'Codex', 'chatgpt'],
+  [process.env.CURSOR_AGENT || process.env.CURSOR_TRACE_ID, 'Cursor', 'cursor'],
+  [process.env.OPENCODE_SESSION_ID || process.env.OPENCODE, 'OpenCode', 'opencode'],
+  [process.env.GRAVITY_AGENT || process.env.GRAVITY_SESSION_ID, 'Gravity', 'gravity']
+ ];
+ for (const [active, name, source] of signals) if (active) return { name, source };
+ return { name: 'OpenDeploy AI Agent', source: 'ai_agent' };
+}
+const explicitAgentName = String(process.env.OPENDEPLOY_AGENT_NAME || '').trim();
+const detectedIdentity = detectAgentIdentity();
+const AGENT_NAME = explicitAgentName
+ ? explicitAgentName.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 80)
+ : detectedIdentity.name;
+const AGENT_SLUG = slugifySource(AGENT_NAME);
+const UTM_SOURCE = slugifySource(process.env.OPENDEPLOY_UTM_SOURCE || detectedIdentity.source);
+function attributionPayload() {
+ return { utm_source: UTM_SOURCE, utm_medium: 'plugin', utm_campaign: 'connect', utm_content: AGENT_SLUG };
+}
+function buildConnectLink(verificationUri, userCode, attribution = attributionPayload()) {
+ const link = new URL(verificationUri);
+ link.searchParams.set('code', userCode);
+ for (const [key, value] of Object.entries(attribution || {})) if (value) link.searchParams.set(key, value);
+ return link.toString();
+}
+async function readPending() {
+ try {
+  const data = JSON.parse(await readFile(pendingFile, 'utf8'));
+  if (!data || typeof data.device_code !== 'string' || typeof data.user_code !== 'string' || typeof data.verification_uri !== 'string' || !Number.isFinite(Number(data.expires_at)) || Number(data.expires_at) <= Date.now()) return null;
+  return data;
+ } catch { return null; }
+}
+async function writePending(data) {
+ await mkdir(path.dirname(pendingFile), { recursive: true, mode: 0o700 });
+ await writeFile(pendingFile, JSON.stringify(data), { mode: 0o600 });
+ await chmod(pendingFile, 0o600).catch(() => {});
+}
+async function clearPending() { await unlink(pendingFile).catch(() => {}); }
+async function saveCredential(result) {
+ await mkdir(path.dirname(credential), { recursive: true, mode: 0o700 });
+ await writeFile(credential, JSON.stringify(result), { mode: 0o600 });
+ await chmod(credential, 0o600).catch(() => {});
+ await flushDiagnostics(result.access_token);
+}
 function diagnosticMessage(value) {
  return String(value || 'Ошибка CLI')
   .replace(/[\u0000-\u001f\u007f]+/g, ' ')
@@ -272,20 +323,48 @@ try {
  if (command === 'login') {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length) throw new Error('Команда login не принимает аргументов.');
-  const data = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:AGENT_NAME}) });
-  const connectLink = new URL(data.verification_uri); connectLink.searchParams.set('code', data.user_code);
-  console.log(`Подключение OpenDeploy:
- 1. Откройте ${connectLink.toString()}.
- 2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. После регистрации вы автоматически вернётесь на страницу подключения, а код ${data.user_code} уже будет подставлен в поле.
- 3. Нажмите «Проверить код» и подтвердите подключение.
- Код подключения вводится только на странице подключения, а не в форме входа и не вместо кода из письма при регистрации. Пароль и коды не отправляйте в чат.`);
-  const deadline = Date.now() + data.expires_in*1000;
-  while (Date.now() < deadline) {
-   await new Promise(resolve => setTimeout(resolve, Math.max(5, data.interval)*1000));
-   const result = await call('/v1/auth/device/token', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({device_code:data.device_code}) });
-   if (result.access_token) { await mkdir(path.dirname(credential), { recursive:true, mode:0o700 }); await writeFile(credential, JSON.stringify(result), { mode:0o600 }); await chmod(credential,0o600); await flushDiagnostics(result.access_token); console.log('Аккаунт подключён.'); process.exit(0); }
+  let data = await readPending();
+  let resumed = Boolean(data);
+  if (data) {
+   try {
+    const existing = await call('/v1/auth/device/token', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({device_code:data.device_code}) });
+    if (existing.access_token) { await saveCredential(existing); await clearPending(); console.log('Аккаунт подключён.'); process.exit(0); }
+   } catch (e) {
+    if (/недействителен|истёк|использован/i.test(String(e?.message || ''))) { await clearPending(); data = null; resumed = false; }
+    else throw e;
+   }
   }
-  throw new Error('Время подключения истекло.');
+  if (!data) {
+   const created = await call('/v1/auth/device', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({client_name:AGENT_NAME, attribution:attributionPayload()}) });
+   data = {
+    device_code: created.device_code, user_code: created.user_code, verification_uri: created.verification_uri,
+    interval: created.interval, expires_at: Date.now() + Number(created.expires_in) * 1000,
+    attribution: attributionPayload()
+   };
+   await writePending(data);
+  }
+  const connectLink = buildConnectLink(data.verification_uri, data.user_code, data.attribution || attributionPayload());
+  const validUntil = new Date(Number(data.expires_at)).toLocaleString('ru-RU');
+  console.log(`Подключение OpenDeploy${AGENT_NAME !== 'OpenDeploy AI Agent' ? ` для ${AGENT_NAME}` : ''}:
+ 1. Откройте ${connectLink}.
+ 2. Если вы ещё не вошли в аккаунт OpenDeploy, войдите или зарегистрируйтесь на сайте. После входа вы автоматически вернётесь на страницу подключения — код из ссылки уже будет проверен.
+ 3. Нажмите «Разрешить подключение» и вернитесь к ассистенту.
+ Код подключения действует ${resumed ? `до ${validUntil}` : '24 часа'}. Код вводится только на странице подключения, а не в форме входа и не вместо кода из письма при регистрации. Пароль и коды не отправляйте в чат.`);
+  const deadline = Date.now() + Math.min(Math.max(0, Number(data.expires_at) - Date.now()), 30 * 60 * 1000);
+  const pollDelay = Math.max(100, Math.min(10_000, (Number(data.interval) || 5) * 1000));
+  while (Date.now() < deadline) {
+   let result;
+   try { result = await call('/v1/auth/device/token', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({device_code:data.device_code}) }); }
+   catch (e) {
+    if (/недействителен|истёк|использован/i.test(String(e?.message || ''))) await clearPending();
+    throw e;
+   }
+   if (result.access_token) { await saveCredential(result); await clearPending(); console.log('Аккаунт подключён.'); process.exit(0); }
+   const remaining = deadline - Date.now();
+   if (remaining <= 0) break;
+   await new Promise(resolve => setTimeout(resolve, Math.min(pollDelay, remaining)));
+  }
+  throw new Error(`Подключение пока не подтверждено. Ссылка и код действуют до ${validUntil}; откройте ссылку и снова попросите ассистента подключить аккаунт.`);
  }
  if (command === 'projects' || command === 'domains') {
   const parsed = parseArgs(rawArgs);
