@@ -26,7 +26,7 @@ test('CLI validates offline, sends metadata on create and deploy, and preserves 
   const folder = await mkdtemp(path.join(tmpdir(), 'od-metadata-'));
   const requests = [];
   const server = createServer(async (req,res) => {
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, {'content-type':'application/json'});
       res.end(JSON.stringify({plan:'free',limits:{file_bytes:10*1024*1024,build_bytes:25*1024*1024,archive_bytes:10*1024*1024,files:500,storage_bytes:null}}));
       return;

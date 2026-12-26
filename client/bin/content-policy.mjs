@@ -114,7 +114,7 @@ const moderate = (reason) => {
 };
 
 export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes = 10 * 1024 * 1024, plan = null } = {}) {
-  const planLabels = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
+  const planLabels = { free: 'Free', start: 'Start', plus: 'Plus', pro: 'Pro', business: 'Business' };
   const planNote = planLabels[plan] ? ` на тарифе ${planLabels[plan]}` : '';
   const wholeMiB = bytes => Math.round(bytes / (1024 * 1024));
   const root = await stat(source).catch(() => null);

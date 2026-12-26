@@ -44,7 +44,7 @@ test('deploy stops before upload when the plan storage quota is exhausted', asyn
   const requests = [];
   const server = createServer(async (req, res) => {
     requests.push(req.url);
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ plan: 'plus', limits: { file_bytes: 25 * 1024 * 1024, build_bytes: 75 * 1024 * 1024, archive_bytes: 50 * 1024 * 1024, files: 1500, storage_bytes: 2000, storage_used_bytes: 1500 } }));
       return;
@@ -71,7 +71,7 @@ test('deploy stops before upload when the plan storage quota is exhausted', asyn
         return true;
       }
     );
-    assert.deepEqual(requests, ['/v1/agent/limits']);
+    assert.deepEqual(requests, ['/v1/agent/limits?project_id=test']);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -83,7 +83,7 @@ test('deploy accepts flags and options in any order', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-flags-'));
   const requests = [];
   const server = createServer(async (req, res) => {
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ plan: 'free', limits: { file_bytes: 10 * 1024 * 1024, build_bytes: 25 * 1024 * 1024, archive_bytes: 10 * 1024 * 1024, files: 500, storage_bytes: null, storage_used_bytes: null } }));
       return;
@@ -326,6 +326,82 @@ test('login reuses an approved pending device request without creating a new lin
     const saved = JSON.parse(await readFile(path.join(folder, '.opendeploy', `${hash}.json`), 'utf8'));
     assert.equal(saved.access_token, 'token-resumed');
     await assert.rejects(() => stat(path.join(folder, '.opendeploy', `pending-${hash}.json`)));
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('first free publication requires explicit accepted terms version from the server', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-terms-'));
+  const requests = [];
+  let accepted = false;
+  const server = createServer(async (req, res) => {
+    requests.push({ url: req.url, method: req.method, body: '' });
+    if (req.url.startsWith('/v1/agent/limits')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        plan: 'free',
+        limits: { file_bytes: 10 * 1024 * 1024, build_bytes: 25 * 1024 * 1024, archive_bytes: 10 * 1024 * 1024, files: 500, storage_bytes: 25 * 1024 * 1024, storage_used_bytes: 0 },
+        free_terms: {
+          required: !accepted,
+          version: 'free-2027-01',
+          days: 30,
+          updates: 10,
+          storage_label: '25 МБ',
+          price_monthly_rub: 199,
+          items: ['Ваш сайт будет доступен бесплатно в течение 30 дней.'],
+          footer: 'После окончания периода размещение будет приостановлено.'
+        }
+      }));
+      return;
+    }
+    if (req.url === '/v1/agent/free-terms') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      requests[requests.length - 1].body = JSON.stringify(body);
+      accepted = body.version === 'free-2027-01';
+      res.writeHead(accepted ? 200 : 409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(accepted ? { status: 'accepted', version: body.version } : { code: 'TERMS_VERSION_MISMATCH', message: 'Условия изменились.' }));
+      return;
+    }
+    if (req.url.endsWith('/deploy')) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requests[requests.length - 1].body = Buffer.concat(chunks).toString('latin1');
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'published_local', url: 'http://hello.lvh.me:3200/', hosting: { status: 'active_free', remainingDays: 30 }, updates: { limit: 10, used: 0, remaining: 10, unlimited: false } }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'NOT_FOUND', message: 'Not found' }));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    await writeCredential(folder, api);
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Привет</h1>');
+    const env = { ...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1' };
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'deploy', 'test', 'hello', build, '--content-reviewed'], { env }),
+      error => {
+        assert.match(error.stderr, /FREE_TERMS_NOT_ACCEPTED/);
+        assert.match(error.stderr, /accept-terms free-2027-01/);
+        assert.match(error.stderr, /30 дней/);
+        return true;
+      }
+    );
+    assert.equal(requests.filter(item => item.url.endsWith('/deploy')).length, 0);
+    await assert.rejects(() => exec(process.execPath, [cli, 'accept-terms', 'wrong-version'], { env }), /Условия изменились/);
+    const acceptedResult = await exec(process.execPath, [cli, 'accept-terms', 'free-2027-01'], { env });
+    assert.equal(JSON.parse(acceptedResult.stdout).status, 'accepted');
+    const deployed = await exec(process.execPath, [cli, 'deploy', 'test', 'hello', build, '--content-reviewed'], { env });
+    assert.equal(JSON.parse(deployed.stdout).status, 'published_local');
+    assert.equal(requests.filter(item => item.url.endsWith('/deploy')).length, 1);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

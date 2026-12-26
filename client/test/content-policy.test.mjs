@@ -159,7 +159,7 @@ test('manual review deploy uploads blocked content with a moderation reason', as
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-manual-review-'));
   const requests = [];
   const server = createServer(async (req, res) => {
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, {'content-type': 'application/json'});
       res.end(JSON.stringify(FREE_LIMITS));
       return;
@@ -233,7 +233,7 @@ test('paid plan gets larger upload limits from the server', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-plus-'));
   const requests = [];
   const server = createServer(async (req, res) => {
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, {'content-type': 'application/json'});
       res.end(JSON.stringify({plan: 'plus', limits: {file_bytes: 25 * 1024 * 1024, build_bytes: 75 * 1024 * 1024, archive_bytes: 50 * 1024 * 1024, files: 1500, storage_bytes: 300 * 1024 * 1024}}));
       return;
@@ -272,7 +272,7 @@ test('deploy automatically captures and uploads a preview screenshot', async () 
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-preview-'));
   const requests = [];
   const server = createServer(async (req, res) => {
-    if (req.url === '/v1/agent/limits') {
+    if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, {'content-type': 'application/json'});
       res.end(JSON.stringify(FREE_LIMITS));
       return;

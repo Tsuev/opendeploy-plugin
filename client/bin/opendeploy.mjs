@@ -145,25 +145,32 @@ const MIB = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const configuredDeployTimeout = Number(process.env.OPENDEPLOY_DEPLOY_TIMEOUT_MS);
 const DEPLOY_TIMEOUT_MS = Number.isFinite(configuredDeployTimeout) && configuredDeployTimeout > 0 ? configuredDeployTimeout : 10 * 60 * 1000;
-const PLAN_LABELS = { free: 'Free', plus: 'Plus', pro: 'Pro', business: 'Business' };
-const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: null, storageUsedBytes: null };
-const USAGE = 'Команды: login, projects, domains, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
+const PLAN_LABELS = { free: 'Free', start: 'Start', plus: 'Plus', pro: 'Pro', business: 'Business' };
+const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: 25 * MIB, storageUsedBytes: 0, storageAvailableBytes: 25 * MIB, account: null, freeTerms: null };
+const USAGE = 'Команды: login, projects, account, domains, accept-terms <версия>, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
 const DEPLOY_USAGE = 'Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>] после проверки содержимого агентом.';
 function limitsFromApi(data) {
  const limits = data?.limits;
  if (!limits || ![limits.file_bytes, limits.build_bytes, limits.archive_bytes, limits.files].every(value => Number.isFinite(value) && value > 0)) throw new Error('Сервер не передал лимиты тарифа.');
+ const storageBytes = Number.isFinite(limits.storage_bytes) && limits.storage_bytes > 0 ? limits.storage_bytes : null;
+ const storageUsedBytes = Number.isFinite(limits.storage_used_bytes) && limits.storage_used_bytes >= 0 ? limits.storage_used_bytes : null;
+ const storageAvailableBytes = Number.isFinite(limits.storage_available_bytes) && limits.storage_available_bytes >= 0 ? limits.storage_available_bytes : null;
  return {
-  plan: data.plan || 'free',
+  plan: data.plan || data.plan_details?.id || 'free',
   maxFileBytes: limits.file_bytes,
   maxBuildBytes: limits.build_bytes,
   maxArchiveBytes: limits.archive_bytes,
   maxFiles: limits.files,
-  storageBytes: Number.isFinite(limits.storage_bytes) && limits.storage_bytes > 0 ? limits.storage_bytes : null,
-  storageUsedBytes: Number.isFinite(limits.storage_used_bytes) && limits.storage_used_bytes >= 0 ? limits.storage_used_bytes : null
+  storageBytes,
+  storageUsedBytes,
+  storageAvailableBytes,
+  account: data.account || null,
+  freeTerms: data.free_terms || data.account?.free_terms || null
  };
 }
-async function fetchLimits(headers) {
- return limitsFromApi(await call('/v1/agent/limits', { headers }));
+async function fetchLimits(headers, projectId = '') {
+ const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+ return limitsFromApi(await call(`/v1/agent/limits${query}`, { headers }));
 }
 const TRANSIENT_NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 function diagnosticError(message, category, code) {
@@ -271,9 +278,9 @@ async function zipDirectory(source, dest, limits = DEFAULT_LIMITS) {
  if (oversized) throw new Error(`Файл ${oversized.rel} превышает лимит ${wholeMiB(limits.maxFileBytes)} МиБ${planNote} (${formatMiB(oversized.size)}). Это ${fileCategory(oversized.rel)}: ${categoryHints[fileCategory(oversized.rel)]}.`);
  if (total > limits.maxBuildBytes) throw new Error(`Сборка превышает лимит ${wholeMiB(limits.maxBuildBytes)} МиБ${planNote}: ${formatMiB(total)}.\n${sizeReport(files, total)}`);
  if (files.length > limits.maxFiles) throw new Error(`Сборка содержит ${files.length} файлов при лимите ${limits.maxFiles}${planNote}. Удалите неиспользуемые файлы, исходники, архивы и дубликаты, объедините мелкие файлы.`);
- if (limits.storageBytes != null && limits.storageUsedBytes != null) {
-  const available = Math.max(0, limits.storageBytes - limits.storageUsedBytes);
-  if (total > available) throw new Error(`Недостаточно места в хранилище${planNote}: занято ${formatMiB(limits.storageUsedBytes)}, новая сборка ${formatMiB(total)}, лимит ${formatMiB(limits.storageBytes)}. Удалите лишние сайты или смените тариф.`);
+ if (limits.storageBytes != null && (limits.storageAvailableBytes != null || limits.storageUsedBytes != null)) {
+  const available = limits.storageAvailableBytes != null ? limits.storageAvailableBytes : Math.max(0, limits.storageBytes - limits.storageUsedBytes);
+  if (total > available) throw new Error(`Недостаточно места в хранилище${planNote}: занято ${formatMiB(limits.storageUsedBytes || 0)}, новая сборка ${formatMiB(total)}, лимит ${formatMiB(limits.storageBytes)}. Удалите лишние сайты или смените тариф.`);
  }
  const zip = new yazl.ZipFile();
  for (const file of files) zip.addFile(file.abs, file.rel);
@@ -314,7 +321,7 @@ try {
  let metadata, manualReview = false, moderationReason = '', previewPath = null;
  let createName = '', deployId = '', deploySlug = '', deployFolder = '', reviewFolder = '', checkName = '';
  if (!command || ['help', '--help', '-h'].includes(command)) { console.log(USAGE); process.exit(0); }
- if (!['login', 'projects', 'domains', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
+ if (!['login', 'projects', 'account', 'domains', 'accept-terms', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
  if (command === 'validate-metadata') {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
@@ -366,7 +373,7 @@ try {
   }
   throw new Error(`Подключение пока не подтверждено. Ссылка и код действуют до ${validUntil}; откройте ссылку и снова попросите ассистента подключить аккаунт.`);
  }
- if (command === 'projects' || command === 'domains') {
+ if (command === 'projects' || command === 'domains' || command === 'account') {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length) throw new Error(`Команда ${command} не принимает аргументов.`);
  }
@@ -414,14 +421,28 @@ try {
   const previewFile = parsed.options['--preview'];
   if (previewFile) previewPath = path.resolve(previewFile);
  }
+ let acceptTermsVersion = '';
+ if (command === 'accept-terms') {
+  const parsed = parseArgs(rawArgs);
+  if (parsed.positional.length !== 1) throw new Error('Используйте accept-terms <версия условий из команды limits или account>.');
+  acceptTermsVersion = parsed.positional[0];
+ }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  await flushDiagnostics(accessToken);
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
+ else if (command === 'account') console.log(JSON.stringify(await call('/v1/agent/account', { headers }), null, 2));
+ else if (command === 'accept-terms') console.log(JSON.stringify(await call('/v1/agent/free-terms', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({ version: acceptTermsVersion }) }), null, 2));
  else if (command === 'domains') console.log(JSON.stringify(await call('/v1/agent/domains', { headers }), null, 2));
  else if (command === 'check') console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(checkName)}`, { headers }), null, 2));
  else if (command === 'create') console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:createName,...metadata}) }), null, 2));
  else if (command === 'deploy') {
-  const limits = await fetchLimits(headers);
+  const limits = await fetchLimits(headers, deployId);
+  if (limits.freeTerms?.required) {
+   const err = new Error(`FREE_TERMS_NOT_ACCEPTED: перед первой бесплатной публикацией покажите пользователю условия версии ${limits.freeTerms.version} и получите явное согласие, затем выполните accept-terms ${limits.freeTerms.version}. Условия: ${(limits.freeTerms.items || []).join(' ')} ${limits.freeTerms.footer || ''}`.trim());
+   err.diagnosticCategory = 'publish';
+   err.diagnosticCode = 'FREE_TERMS_NOT_ACCEPTED';
+   throw err;
+  }
   try {
    await reviewSiteContent(path.resolve(deployFolder), limits);
   } catch (e) {
