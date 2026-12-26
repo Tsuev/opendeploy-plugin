@@ -333,38 +333,17 @@ test('login reuses an approved pending device request without creating a new lin
   }
 });
 
-test('first free publication requires explicit accepted terms version from the server', async () => {
+test('first free publication proceeds without terms confirmation', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-terms-'));
   const requests = [];
-  let accepted = false;
   const server = createServer(async (req, res) => {
     requests.push({ url: req.url, method: req.method, body: '' });
     if (req.url.startsWith('/v1/agent/limits')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         plan: 'free',
-        limits: { file_bytes: 10 * 1024 * 1024, build_bytes: 25 * 1024 * 1024, archive_bytes: 10 * 1024 * 1024, files: 500, storage_bytes: 25 * 1024 * 1024, storage_used_bytes: 0 },
-        free_terms: {
-          required: !accepted,
-          version: 'free-2027-01',
-          days: 30,
-          updates: 10,
-          storage_label: '25 МБ',
-          price_monthly_rub: 199,
-          items: ['Ваш сайт будет доступен бесплатно в течение 30 дней.'],
-          footer: 'После окончания периода размещение будет приостановлено.'
-        }
+        limits: { file_bytes: 10 * 1024 * 1024, build_bytes: 25 * 1024 * 1024, archive_bytes: 10 * 1024 * 1024, files: 500, storage_bytes: 25 * 1024 * 1024, storage_used_bytes: 0 }
       }));
-      return;
-    }
-    if (req.url === '/v1/agent/free-terms') {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      requests[requests.length - 1].body = JSON.stringify(body);
-      accepted = body.version === 'free-2027-01';
-      res.writeHead(accepted ? 200 : 409, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(accepted ? { status: 'accepted', version: body.version } : { code: 'TERMS_VERSION_MISMATCH', message: 'Условия изменились.' }));
       return;
     }
     if (req.url.endsWith('/deploy')) {
@@ -386,22 +365,11 @@ test('first free publication requires explicit accepted terms version from the s
     await mkdir(build);
     await writeFile(path.join(build, 'index.html'), '<h1>Привет</h1>');
     const env = { ...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1' };
-    await assert.rejects(
-      () => exec(process.execPath, [cli, 'deploy', 'test', 'hello', build, '--content-reviewed'], { env }),
-      error => {
-        assert.match(error.stderr, /FREE_TERMS_NOT_ACCEPTED/);
-        assert.match(error.stderr, /accept-terms free-2027-01/);
-        assert.match(error.stderr, /30 дней/);
-        return true;
-      }
-    );
-    assert.equal(requests.filter(item => item.url.endsWith('/deploy')).length, 0);
-    await assert.rejects(() => exec(process.execPath, [cli, 'accept-terms', 'wrong-version'], { env }), /Условия изменились/);
-    const acceptedResult = await exec(process.execPath, [cli, 'accept-terms', 'free-2027-01'], { env });
-    assert.equal(JSON.parse(acceptedResult.stdout).status, 'accepted');
     const deployed = await exec(process.execPath, [cli, 'deploy', 'test', 'hello', build, '--content-reviewed'], { env });
     assert.equal(JSON.parse(deployed.stdout).status, 'published_local');
     assert.equal(requests.filter(item => item.url.endsWith('/deploy')).length, 1);
+    assert.equal(requests.some(item => item.url.includes('free-terms')), false);
+    await assert.rejects(() => exec(process.execPath, [cli, 'accept-terms', 'free-2027-01'], { env }), /Неизвестная команда/);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

@@ -146,8 +146,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const configuredDeployTimeout = Number(process.env.OPENDEPLOY_DEPLOY_TIMEOUT_MS);
 const DEPLOY_TIMEOUT_MS = Number.isFinite(configuredDeployTimeout) && configuredDeployTimeout > 0 ? configuredDeployTimeout : 10 * 60 * 1000;
 const PLAN_LABELS = { free: 'Free', start: 'Start', plus: 'Plus', pro: 'Pro', business: 'Business' };
-const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: 25 * MIB, storageUsedBytes: 0, storageAvailableBytes: 25 * MIB, account: null, freeTerms: null };
-const USAGE = 'Команды: login, projects, account, domains, accept-terms <версия>, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
+const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: 25 * MIB, storageUsedBytes: 0, storageAvailableBytes: 25 * MIB, account: null };
+const USAGE = 'Команды: login, projects, account, domains, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
 const DEPLOY_USAGE = 'Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>] после проверки содержимого агентом.';
 function limitsFromApi(data) {
  const limits = data?.limits;
@@ -164,8 +164,7 @@ function limitsFromApi(data) {
   storageBytes,
   storageUsedBytes,
   storageAvailableBytes,
-  account: data.account || null,
-  freeTerms: data.free_terms || data.account?.free_terms || null
+  account: data.account || null
  };
 }
 async function fetchLimits(headers, projectId = '') {
@@ -321,7 +320,7 @@ try {
  let metadata, manualReview = false, moderationReason = '', previewPath = null;
  let createName = '', deployId = '', deploySlug = '', deployFolder = '', reviewFolder = '', checkName = '';
  if (!command || ['help', '--help', '-h'].includes(command)) { console.log(USAGE); process.exit(0); }
- if (!['login', 'projects', 'account', 'domains', 'accept-terms', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
+ if (!['login', 'projects', 'account', 'domains', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
  if (command === 'validate-metadata') {
   const parsed = parseArgs(rawArgs);
   if (parsed.positional.length !== 1) throw new Error('Используйте validate-metadata <JSON-файл>.');
@@ -421,28 +420,15 @@ try {
   const previewFile = parsed.options['--preview'];
   if (previewFile) previewPath = path.resolve(previewFile);
  }
- let acceptTermsVersion = '';
- if (command === 'accept-terms') {
-  const parsed = parseArgs(rawArgs);
-  if (parsed.positional.length !== 1) throw new Error('Используйте accept-terms <версия условий из команды limits или account>.');
-  acceptTermsVersion = parsed.positional[0];
- }
  const accessToken = await access(), headers = { authorization:`Bearer ${accessToken}` };
  await flushDiagnostics(accessToken);
  if (command === 'projects') console.log(JSON.stringify(await call('/v1/agent/projects', { headers }), null, 2));
  else if (command === 'account') console.log(JSON.stringify(await call('/v1/agent/account', { headers }), null, 2));
- else if (command === 'accept-terms') console.log(JSON.stringify(await call('/v1/agent/free-terms', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({ version: acceptTermsVersion }) }), null, 2));
  else if (command === 'domains') console.log(JSON.stringify(await call('/v1/agent/domains', { headers }), null, 2));
  else if (command === 'check') console.log(JSON.stringify(await call(`/v1/agent/subdomains/check?name=${encodeURIComponent(checkName)}`, { headers }), null, 2));
  else if (command === 'create') console.log(JSON.stringify(await call('/v1/agent/projects', { method:'POST', headers:{...headers,'content-type':'application/json'}, body:JSON.stringify({name:createName,...metadata}) }), null, 2));
  else if (command === 'deploy') {
   const limits = await fetchLimits(headers, deployId);
-  if (limits.freeTerms?.required) {
-   const err = new Error(`FREE_TERMS_NOT_ACCEPTED: перед первой бесплатной публикацией покажите пользователю условия версии ${limits.freeTerms.version} и получите явное согласие, затем выполните accept-terms ${limits.freeTerms.version}. Условия: ${(limits.freeTerms.items || []).join(' ')} ${limits.freeTerms.footer || ''}`.trim());
-   err.diagnosticCategory = 'publish';
-   err.diagnosticCode = 'FREE_TERMS_NOT_ACCEPTED';
-   throw err;
-  }
   try {
    await reviewSiteContent(path.resolve(deployFolder), limits);
   } catch (e) {
