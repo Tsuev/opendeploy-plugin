@@ -39,6 +39,27 @@ test('review without account checks content without applying Free limits', async
   }
 });
 
+test('review rejects a build that hides the OpenDeploy badge even without an account', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-review-badge-'));
+  try {
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Сайт</h1>');
+    await writeFile(path.join(build, 'base.css'), '#opendeploy-free-badge { clip: rect(0, 0, 0, 0) !important }');
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'review', build], {
+        env: { ...process.env, HOME: folder, OPENDEPLOY_API: 'http://127.0.0.1:9' }
+      }),
+      error => {
+        assert.match(error.stderr, /публикация остановлена.*плашку OpenDeploy/i);
+        return true;
+      }
+    );
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test('deploy stops before upload when the plan storage quota is exhausted', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-storage-'));
   const requests = [];

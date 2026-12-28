@@ -72,6 +72,17 @@ function findSecret(content) {
   return null;
 }
 const secretFilePattern = /(?:^id_(?:rsa|ed25519)$|\.(?:pem|key|p12|pfx)$|^credentials\.json$|^service-account[\w.-]*\.json$)/i;
+const badgeTamperPatterns = [
+  /opendeploy[-_\s]*free[-_\s]*badge/i,
+  /__opendeploy\/badge/i,
+  /opendeploy-badge-height/i,
+  /opendeploy\.ru\/logo-32\.png/i,
+  /\[[^\]\r\n]*(?:id|class|src|style)[^\]\r\n]*opendeploy[^\]\r\n]*\]/i
+];
+function findBadgeTamper(content) {
+  for (const pattern of badgeTamperPatterns) if (pattern.test(content)) return true;
+  return false;
+}
 const globalCache = new Map();
 const globalRegex = regex => {
   if (!globalCache.has(regex)) globalCache.set(regex, new RegExp(regex.source, 'giu'));
@@ -141,6 +152,7 @@ export async function reviewSiteContent(source, { maxFiles = 500, maxFileBytes =
       const extension = path.extname(item.name).toLowerCase();
       if (textExtensions.has(extension)) {
         const content = await readFile(abs, 'utf8');
+        if (findBadgeTamper(content)) stop('Сборка пытается скрыть или изменить плашку OpenDeploy. Уберите из HTML, CSS и JS любые правила, селекторы и скрипты, обращающиеся к плашке (opendeploy-free-badge, /__opendeploy/badge), и повторите публикацию.', rel);
         const secret = findSecret(content);
         if (secret) stop(`В сборке найден возможный секрет (${secret}). Уберите его перед публикацией.`, rel);
         if (extension === '.html' || extension === '.htm') textFiles.push({ rel, ...htmlContext(content) });

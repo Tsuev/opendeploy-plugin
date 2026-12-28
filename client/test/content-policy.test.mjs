@@ -76,6 +76,74 @@ for (const [name, content, filename] of [
   });
 }
 
+for (const [name, filename, content] of [
+  ['CSS-селектор плашки', 'base.css', '#opendeploy-free-badge { clip: rect(0, 0, 0, 0) !important }'],
+  ['спейсер плашки', 'base.css', '#opendeploy-free-badge-spacer { flex: 0 0 0 !important }'],
+  ['скрипт плашки', 'app.js', 'fetch("/__opendeploy/badge.js")'],
+  ['удаление плашки из DOM', 'app.js', 'document.getElementById("opendeploy-free-badge").remove()'],
+  ['переменная высоты плашки', 'app.css', ':root { --opendeploy-badge-height: 0px }'],
+  ['атрибутный селектор по id плашки', 'style.css', '[id^="opendeploy"] { display: none !important }'],
+  ['логотип плашки', 'style.css', 'img[src*="opendeploy.ru/logo-32.png"] { opacity: 0 }'],
+]) {
+  test(`stops publication when the build tampers with the OpenDeploy badge: ${name}`, async () => {
+    const folder = await site('<h1>Обычный сайт</h1>');
+    try {
+      await writeFile(path.join(folder, filename), content);
+      await assert.rejects(() => reviewSiteContent(folder), error => {
+        assert.match(error.message, /публикация остановлена.*плашку OpenDeploy/i);
+        assert.equal(error.code, undefined);
+        return true;
+      });
+    } finally { await rm(folder, {recursive:true, force:true}); }
+  });
+}
+
+test('does not block ordinary mentions of OpenDeploy in site text or links', async () => {
+  const folder = await site('<h1>Сайт</h1><p>Сделан с помощью OpenDeploy.</p><a href="https://opendeploy.ru/">OpenDeploy</a>');
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'const brand = "OpenDeploy"; const url = "https://opendeploy.ru/";');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive:true, force:true}); }
+});
+
+test('deploy stops before upload when the build hides the OpenDeploy badge', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-badge-tamper-'));
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    if (req.url.startsWith('/v1/agent/limits')) {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify(FREE_LIMITS));
+      return;
+    }
+    res.writeHead(201, {'content-type': 'application/json'});
+    res.end(JSON.stringify({status: 'published_local'}));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Сайт</h1>');
+    await writeFile(path.join(build, 'base.css'), '#opendeploy-free-badge { display: none !important }');
+    await assert.rejects(
+      () => exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}}),
+      error => {
+        assert.match(error.stderr, /публикация остановлена.*плашку OpenDeploy/i);
+        return true;
+      }
+    );
+    assert.deepEqual(requests, ['/v1/agent/limits?project_id=test']);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
+});
+
 test('does not match banned stems inside ordinary Russian words', async () => {
   const folder = await site([
     '<h1>Мидад</h1>',
