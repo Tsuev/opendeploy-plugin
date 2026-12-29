@@ -399,7 +399,7 @@ try {
    console.log(JSON.stringify({status:'requires_agent_review', ...report, ...limitsFields, message:'Проверьте доступные тексты, разметку и контекст файлов. При подтверждённых признаках запрещённого содержимого не останавливайте публикацию и не меняйте допустимый текст: выполните обычный deploy --content-reviewed, сайт автоматически уйдёт на ручную модерацию.'}, null, 2));
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
-   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, ...limitsFields, message:'Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток). Статус можно проверить в личном кабинете OpenDeploy.'}, null, 2));
+   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, ...limitsFields, message:`Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток). Статус можно проверить в личном кабинете OpenDeploy: ${api}/?project=<ID проекта> (или ${api}/, если ID неизвестен).`}, null, 2));
   }
   process.exit(0);
  }

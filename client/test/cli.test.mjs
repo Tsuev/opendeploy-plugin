@@ -39,6 +39,23 @@ test('review without account checks content without applying Free limits', async
   }
 });
 
+test('review moderation report points to the OpenDeploy cabinet', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-review-moderation-'));
+  try {
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Купить оружие</h1>');
+    const result = await exec(process.execPath, [cli, 'review', build], {
+      env: { ...process.env, HOME: folder, OPENDEPLOY_API: 'http://127.0.0.1:9' }
+    });
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.status, 'requires_moderation');
+    assert.match(report.message, /Статус можно проверить в личном кабинете OpenDeploy: http:\/\/127\.0\.0\.1:9\/\?project=<ID проекта>/);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test('review rejects a build that hides the OpenDeploy badge even without an account', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-review-badge-'));
   try {
