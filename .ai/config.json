@@ -1,0 +1,24 @@
+{
+  "name": "opendeploy-plugin",
+  "description": "OpenDeploy agent plugin: skill instructions, vendored-dependency CLI, packaging scripts",
+  "resolveAliases": {},
+  "hasDatabase": false,
+  "ignorePrefixes": ["client/vendor"],
+  "modules": {
+    "cli": {
+      "purpose": "Agent CLI: auth/device flow, project deploy, review, content policy, preview capture, metadata",
+      "include": ["client/bin"],
+      "doc": ".ai/modules/cli.md"
+    },
+    "tests": {
+      "purpose": "Node test suite for CLI and helpers",
+      "include": ["client/test"],
+      "doc": ".ai/modules/tests.md"
+    },
+    "packaging": {
+      "purpose": "Submission archive build script and CI workflow",
+      "include": ["docs/scripts", ".github"],
+      "doc": ".ai/modules/packaging.md"
+    }
+  }
+}

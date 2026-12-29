@@ -1,0 +1,19 @@
+{
+  "name": "opendeploy-plugin-workspace",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "npm test --prefix client",
+    "ai:index": "node .ai/scripts/index",
+    "ai:update": "node .ai/scripts/update",
+    "ai:search": "node .ai/scripts/search",
+    "ai:deps": "node .ai/scripts/deps",
+    "ai:refs": "node .ai/scripts/refs",
+    "ai:map": "node .ai/scripts/map",
+    "ai:validate": "node .ai/scripts/validate"
+  }
+}

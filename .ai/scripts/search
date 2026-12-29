@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+import { run } from "./lib.mjs";
+await run("search", process.argv.slice(2));
