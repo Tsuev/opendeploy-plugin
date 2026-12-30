@@ -16,7 +16,7 @@
 | `GET /v1/agent/limits` | Актуальные лимиты (с `project_id`) |
 | `GET /v1/agent/subdomains/check?name=` | Проверка поддомена |
 | `POST /v1/agent/projects` | Создать проект (name + metadata) |
-| `POST /v1/agent/projects/:id/deploy` | Multipart-деплой ZIP (+ `preview`, `metadata`, `manual_review`) |
+| `POST /v1/agent/projects/:id/deploy` | Multipart-деплой ZIP (+ `preview`, `metadata`, `manual_review`, `manual_review_reason`, `manual_review_details`) |
 | `POST /v1/agent/diagnostics` | Обезличенная диагностика CLI (до 20 событий) |
 
 Контракт и лимиты принадлежат серверу (`opendeploy-app`), плагин получает их динамически из ответов; при кодах `PLAN_*`, `FREE_*`, `SITE_*`, `DOMAIN_REQUIRES_PAID_PLAN`, `INSUFFICIENT_SERVER_STORAGE` агент показывает пользователю фактические цифры и ссылку `upgrade`.
@@ -29,8 +29,9 @@
 
 ## Контент-политика и модерация
 
-- Локальная проверка (`content-policy.mjs`) ищет секреты, попытки тампера плашки `opendeploy-free-badge`, признаки запрещённого контента с учётом контекста; результат — `blocked` (секреты/тампер), `requires_moderation` (сигнал) или `ok`.
-- При сигнале сервер публикует сайт скрыто (`hidden=true`, `pending_moderation`), уведомляет администратора; статус проверяется в кабинете `https://app.opendeploy.ru/` (или `/?project=<ID>`).
+- Локальная проверка (`content-policy.mjs`) ищет секреты, попытки тампера плашки `opendeploy-free-badge`, признаки запрещённого контента с учётом смысла и контекста; результат — остановка (секреты/тампер/лимиты), `MODERATION_REQUIRED` с `moderation` (`source`, `rule`, `category`, `reason`, `file`, `quote`) или `ok`.
+- Проверка оценивает видимый текст HTML, заголовки, осмысленные подписи, связанные элементы одной карточки/блока и пользовательские строки JS/JSON; CSS, имена файлов, пути, классы и технические идентификаторы не считаются текстом. Сигналы из разных карточек/страниц/подвала не суммируются; слова «музей», «образовательный», «словарь» оправдывают только упоминание без оффера/инструкции.
+- При сигнале клиент передаёт `manual_review=true`, `manual_review_reason` и `manual_review_details` (тот же `moderation`), сервер публикует сайт скрыто (`hidden=true`, `pending_moderation`), сохраняет основание у версии публикации и уведомляет администратора; статус и основание видны в кабинете `https://app.opendeploy.ru/` (или `/?project=<ID>`) и в админке. Явная отправка агентом: `--manual-review --manual-review-reason "..."` (`source=agent`).
 
 ## Внешние ссылки
 

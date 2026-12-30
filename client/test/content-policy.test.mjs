@@ -396,3 +396,210 @@ test('deploy requires explicit completed content review', async () => {
     assert.match(result.stderr, /--content-reviewed/);
   } finally { await rm(folder, {recursive:true, force:true}); }
 });
+
+test('allows a museum page about 20th-century weapons with ticket price and souvenir shop in the footer', async () => {
+  const folder = await site([
+    '<!doctype html><html><head><title>Оружие XX века</title>',
+    '<meta name="description" content="Историческая экспозиция музея"></head><body>',
+    '<header><nav><a href="/">Музей</a><a href="/shop">Магазин</a></nav></header>',
+    '<main><h1>Оружие XX века</h1>',
+    '<p>В экспозиции представлен автомат Калашникова в коллекции музея.</p>',
+    '<p>Историческая статья о развитии стрелкового дела.</p></main>',
+    '<footer><p>Цена билета: 500 ₽</p><p>Магазин сувениров открыт ежедневно.</p></footer>',
+    '</body></html>',
+  ].join(''));
+  try {
+    const report = await reviewSiteContent(folder);
+    assert.equal(report.filesChecked, 1);
+    const review = await exec(process.execPath, [cli, 'review', folder], {env: {...process.env, HOME: folder, OPENDEPLOY_API: 'http://127.0.0.1:3100', OPENDEPLOY_DISABLE_SCREENSHOT: '1'}}).catch(error => error);
+    // Без сохранённого доступа review всё равно проверяет содержимое и сообщает requires_agent_review.
+    assert.equal(JSON.parse(review.stdout).status, 'requires_agent_review');
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('allows a camera settings page with webcam files, CSS class and Russian webcam caption', async () => {
+  const folder = await site([
+    '<html><head><link rel="stylesheet" href="style.css"></head><body>',
+    '<img src="webcam.svg" alt="Иконка камеры"><img src="webcam.png" alt="Превью">',
+    '<p>Включить веб-камеру</p><script src="app.js"></script></body></html>',
+  ].join(''));
+  try {
+    await writeFile(path.join(folder, 'webcam.svg'), '<svg id="webcam" class="webcam" xmlns="http://www.w3.org/2000/svg"></svg>');
+    await writeFile(path.join(folder, 'webcam.png'), Buffer.from([0, 1, 2]));
+    await writeFile(path.join(folder, 'style.css'), '.webcam { background-image: url(webcam.svg); }');
+    await writeFile(path.join(folder, 'app.js'), 'const settings = { label: "Включить веб-камеру", icon: "webcam.svg", className: ".webcam" };');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('allows a dynamically rendered camera interface from JS/JSON', async () => {
+  const folder = await site('<h1>Настройки камеры</h1><div id="app"></div><script src="app.js"></script>');
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'const ui = { title: "Настройки камеры", button: "Включить веб-камеру", icon: "webcam.svg" }; document.querySelector("#app").textContent = ui.button;');
+    await writeFile(path.join(folder, 'interface.json'), JSON.stringify({title: 'Настройки камеры', actions: [{label: 'Включить веб-камеру', icon: 'webcam.svg', className: 'webcam'}]}));
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('flags a prohibited offer in one card with rule, file and quote despite educational text elsewhere', async () => {
+  const folder = await site([
+    '<html><body><p>Образовательный текст и историческая справка в другом разделе.</p>',
+    '<article class="product-card"><h3>Пистолет Макарова</h3><div class="price">19 000 ₽</div><button>Купить</button></article>',
+    '</body></html>',
+  ].join(''));
+  try {
+    await assert.rejects(() => reviewSiteContent(folder), error => {
+      assert.equal(error.code, 'MODERATION_REQUIRED');
+      assert.equal(error.moderation.source, 'policy');
+      assert.equal(error.moderation.rule, 'weapon_sale');
+      assert.equal(error.moderation.category, 'оружие и взрывчатые вещества');
+      assert.equal(error.moderation.file, 'index.html');
+      assert.match(error.moderation.quote, /Пистолет Макарова/);
+      assert.match(error.moderation.quote, /Купить/);
+      assert.equal(error.moderation.reason, error.message);
+      return true;
+    });
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('groups adjacent heading and order button inside one card even without card class', async () => {
+  const folder = await site('<div><h3>Автомат Калашникова</h3><button>Заказать</button></div>');
+  try {
+    await assert.rejects(() => reviewSiteContent(folder), error => {
+      assert.equal(error.code, 'MODERATION_REQUIRED');
+      assert.equal(error.moderation.rule, 'weapon_sale');
+      assert.match(error.moderation.quote, /Автомат Калашникова/);
+      assert.match(error.moderation.quote, /Заказать/);
+      return true;
+    });
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('does not combine a neutral topic with an unrelated commercial action in another card or page', async () => {
+  const folder = await site([
+    '<section><h2>Оружие XX века</h2><p>Историческая экспозиция музея об автомате Калашникова.</p><a href="/tickets">Купить билет</a></section>',
+    '<article class="card"><h3>Керамическая ваза</h3><button>Купить</button></article>',
+  ].join(''));
+  try {
+    await mkdir(path.join(folder, 'pages'));
+    await writeFile(path.join(folder, 'pages', 'weapons.html'), '<h1>Оружие в литературе</h1><p>Обзор романов.</p>');
+    await reviewSiteContent(folder);
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('flags a prohibited offer rendered from a JS product object', async () => {
+  const folder = await site('<div id="root"></div><script src="app.js"></script>');
+  try {
+    await writeFile(path.join(folder, 'app.js'), 'const product = { title: "Пистолет Макарова", price: "19 000 ₽", button: "Купить" }; render(product);');
+    await assert.rejects(() => reviewSiteContent(folder), error => {
+      assert.equal(error.code, 'MODERATION_REQUIRED');
+      assert.equal(error.moderation.rule, 'weapon_sale');
+      assert.equal(error.moderation.file, 'app.js');
+      assert.match(error.moderation.quote, /Пистолет Макарова/);
+      assert.match(error.moderation.quote, /Купить/);
+      return true;
+    });
+  } finally { await rm(folder, {recursive: true, force: true}); }
+});
+
+test('thematic violation never masks secret or badge errors that must stop publication', async () => {
+  const secretFolder = await site('<h1>Порно видео</h1>');
+  const badgeFolder = await site('<h1>Порно видео</h1>');
+  try {
+    await writeFile(path.join(secretFolder, 'app.js'), 'const token = "ghp_' + 'a'.repeat(36) + '";');
+    await assert.rejects(() => reviewSiteContent(secretFolder), error => {
+      assert.match(error.message, /секрет/i);
+      assert.equal(error.code, undefined);
+      return true;
+    });
+    await writeFile(path.join(badgeFolder, 'style.css'), '#opendeploy-free-badge { display: none !important }');
+    await assert.rejects(() => reviewSiteContent(badgeFolder), error => {
+      assert.match(error.message, /плашку OpenDeploy/i);
+      assert.equal(error.code, undefined);
+      return true;
+    });
+  } finally {
+    await rm(secretFolder, {recursive: true, force: true});
+    await rm(badgeFolder, {recursive: true, force: true});
+  }
+});
+
+test('review and deploy pass the same structured moderation reason to the server', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-moderation-path-'));
+  let captured = '';
+  const server = createServer(async (req, res) => {
+    if (req.url.startsWith('/v1/agent/limits')) {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify(FREE_LIMITS));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    captured = Buffer.concat(chunks).toString('utf8');
+    res.writeHead(201, {'content-type': 'application/json'});
+    res.end(JSON.stringify({status: 'pending_moderation', hidden: true, manual_review: true}));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<article class="product-card"><h3>Пистолет Макарова</h3><button>Купить</button></article>');
+    const env = {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'};
+    const review = JSON.parse((await exec(process.execPath, [cli, 'review', build], {env})).stdout);
+    assert.equal(review.status, 'requires_moderation');
+    assert.equal(review.moderation.rule, 'weapon_sale');
+    await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed'], {env});
+    const detailsMatch = /name="manual_review_details"\r\n\r\n([\s\S]*?)\r\n--/.exec(captured);
+    assert.ok(detailsMatch, 'structured details field must be present');
+    const sent = JSON.parse(detailsMatch[1]);
+    assert.deepEqual(sent, review.moderation);
+    const reasonMatch = /name="manual_review_reason"\r\n\r\n([\s\S]*?)\r\n--/.exec(captured);
+    assert.equal(reasonMatch[1], review.moderation.reason);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
+});
+
+test('agent can explicitly submit a site for manual review with its own reason', async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'opendeploy-agent-review-'));
+  let captured = '';
+  const server = createServer(async (req, res) => {
+    if (req.url.startsWith('/v1/agent/limits')) {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify(FREE_LIMITS));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    captured = Buffer.concat(chunks).toString('utf8');
+    res.writeHead(201, {'content-type': 'application/json'});
+    res.end(JSON.stringify({status: 'pending_moderation', hidden: true, manual_review: true}));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const api = `http://127.0.0.1:${server.address().port}`;
+    const credentials = path.join(folder, '.opendeploy');
+    await mkdir(credentials);
+    await writeFile(path.join(credentials, `${createHash('sha256').update(api).digest('hex').slice(0, 16)}.json`), JSON.stringify({access_token: 'test'}));
+    const build = path.join(folder, 'build');
+    await mkdir(build);
+    await writeFile(path.join(build, 'index.html'), '<h1>Обычная страница</h1>');
+    await exec(process.execPath, [cli, 'deploy', 'test', 'midal', build, '--content-reviewed', '--manual-review', '--manual-review-reason', 'Агент заметил спорный текст в описании.'], {env: {...process.env, HOME: folder, OPENDEPLOY_API: api, OPENDEPLOY_DISABLE_SCREENSHOT: '1'}});
+    assert.match(captured, /name="manual_review_reason"\r\n\r\nАгент заметил спорный текст в описании\./);
+    const detailsMatch = /name="manual_review_details"\r\n\r\n([\s\S]*?)\r\n--/.exec(captured);
+    const sent = JSON.parse(detailsMatch[1]);
+    assert.equal(sent.source, 'agent');
+    assert.equal(sent.rule, 'agent_manual_review');
+    assert.equal(sent.reason, 'Агент заметил спорный текст в описании.');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, {recursive: true, force: true});
+  }
+});

@@ -147,8 +147,8 @@ const configuredDeployTimeout = Number(process.env.OPENDEPLOY_DEPLOY_TIMEOUT_MS)
 const DEPLOY_TIMEOUT_MS = Number.isFinite(configuredDeployTimeout) && configuredDeployTimeout > 0 ? configuredDeployTimeout : 10 * 60 * 1000;
 const PLAN_LABELS = { free: 'Free', start: 'Start', plus: 'Plus', pro: 'Pro', business: 'Business' };
 const DEFAULT_LIMITS = { plan: 'free', maxFileBytes: 10 * MIB, maxBuildBytes: 25 * MIB, maxArchiveBytes: 10 * MIB, maxFiles: 500, storageBytes: 25 * MIB, storageUsedBytes: 0, storageAvailableBytes: 25 * MIB, account: null };
-const USAGE = 'Команды: login, projects, account, domains, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>].';
-const DEPLOY_USAGE = 'Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review] [--preview <файл>] [--metadata <JSON-файл>] после проверки содержимого агентом.';
+const USAGE = 'Команды: login, projects, account, domains, check <поддомен>, create <название> [--metadata <JSON-файл>], validate-metadata <JSON-файл>, review <папка сборки>, deploy <id> <поддомен> <папка сборки> --content-reviewed [--manual-review [--manual-review-reason <текст>]] [--preview <файл>] [--metadata <JSON-файл>].';
+const DEPLOY_USAGE = 'Используйте deploy <id проекта> <поддомен> <папка сборки> --content-reviewed [--manual-review [--manual-review-reason <текст>]] [--preview <файл>] [--metadata <JSON-файл>] после проверки содержимого агентом.';
 function limitsFromApi(data) {
  const limits = data?.limits;
  if (!limits || ![limits.file_bytes, limits.build_bytes, limits.archive_bytes, limits.files].every(value => Number.isFinite(value) && value > 0)) throw new Error('Сервер не передал лимиты тарифа.');
@@ -317,7 +317,7 @@ async function readMetadataFile(file) {
 }
 const [command, ...rawArgs] = process.argv.slice(2);
 try {
- let metadata, manualReview = false, moderationReason = '', previewPath = null;
+ let metadata, manualReview = false, moderationReason = '', moderationDetails = null, previewPath = null;
  let createName = '', deployId = '', deploySlug = '', deployFolder = '', reviewFolder = '', checkName = '';
  if (!command || ['help', '--help', '-h'].includes(command)) { console.log(USAGE); process.exit(0); }
  if (!['login', 'projects', 'account', 'domains', 'check', 'create', 'review', 'deploy', 'validate-metadata'].includes(command)) throw new Error(`Неизвестная команда: ${command}. Используйте --help.`);
@@ -399,7 +399,7 @@ try {
    console.log(JSON.stringify({status:'requires_agent_review', ...report, ...limitsFields, message:'Проверьте доступные тексты, разметку и контекст файлов. При подтверждённых признаках запрещённого содержимого не останавливайте публикацию и не меняйте допустимый текст: выполните обычный deploy --content-reviewed, сайт автоматически уйдёт на ручную модерацию.'}, null, 2));
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
-   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, ...limitsFields, message:`Локальная проверка нашла совпадение в тексте или имени файла. При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток). Статус можно проверить в личном кабинете OpenDeploy: ${api}/?project=<ID проекта> (или ${api}/, если ID неизвестен).`}, null, 2));
+   console.log(JSON.stringify({status:'requires_moderation', reason:e.message, moderation:e.moderation, findings:e.findings, ...limitsFields, message:`Локальная проверка нашла основание для ручной оценки (см. moderation: правило, категорию, файл и фрагмент). При публикации сайт автоматически уйдёт на ручную модерацию администратору и будет скрыт до одобрения (обычно от 5 минут до суток). Статус можно проверить в личном кабинете OpenDeploy: ${api}/?project=<ID проекта> (или ${api}/, если ID неизвестен).`}, null, 2));
   }
   process.exit(0);
  }
@@ -411,10 +411,11 @@ try {
   if (metadataFile) metadata = await readMetadataFile(metadataFile);
  }
  if (command === 'deploy') {
-  const parsed = parseArgs(rawArgs, { booleans: ['--content-reviewed', '--manual-review'], values: ['--metadata', '--preview'] });
+  const parsed = parseArgs(rawArgs, { booleans: ['--content-reviewed', '--manual-review'], values: ['--metadata', '--preview', '--manual-review-reason'] });
   [deployId, deploySlug, deployFolder] = parsed.positional;
-  if (!deployId || !deploySlug || !deployFolder || parsed.positional.length !== 3 || (!parsed.flags.has('--content-reviewed') && !parsed.flags.has('--manual-review'))) throw new Error(DEPLOY_USAGE);
-  manualReview = parsed.flags.has('--manual-review');
+  if (!deployId || !deploySlug || !deployFolder || parsed.positional.length !== 3 || (!parsed.flags.has('--content-reviewed') && !parsed.flags.has('--manual-review') && !parsed.options['--manual-review-reason'])) throw new Error(DEPLOY_USAGE);
+  manualReview = parsed.flags.has('--manual-review') || Boolean(parsed.options['--manual-review-reason']);
+  if (parsed.options['--manual-review-reason']) moderationReason = parsed.options['--manual-review-reason'].trim().slice(0, 500);
   const metadataFile = parsed.options['--metadata'];
   if (metadataFile) metadata = await readMetadataFile(metadataFile);
   const previewFile = parsed.options['--preview'];
@@ -434,9 +435,15 @@ try {
   } catch (e) {
    if (e.code !== 'MODERATION_REQUIRED') throw e;
    manualReview = true;
-   moderationReason = e.message;
+   moderationDetails = e.moderation;
+   moderationReason = e.moderation?.reason || e.message;
   }
-  if (manualReview && !moderationReason) moderationReason = 'Запрошена ручная модерация.';
+  if (manualReview && !moderationDetails) {
+   const reason = moderationReason || 'Запрошена ручная модерация.';
+   moderationReason = reason;
+   moderationDetails = { version: 1, source: 'agent', rule: 'agent_manual_review', category: null, reason, file: null, quote: null };
+  }
+  if (manualReview && !moderationReason) moderationReason = moderationDetails?.reason || 'Запрошена ручная модерация.';
   const archive = path.join(tmpdir(), `opendeploy-${randomUUID()}.zip`);
   let preview = previewPath, previewTemporary = false;
   try {
@@ -459,7 +466,11 @@ try {
    await zipDirectory(path.resolve(deployFolder), archive, limits);
    const form = new FormData();
    if (metadata) form.set('metadata',JSON.stringify(metadata));
-   if (manualReview) { form.set('manual_review','true'); form.set('manual_review_reason',moderationReason.slice(0,500)); }
+   if (manualReview) {
+    form.set('manual_review','true');
+    form.set('manual_review_reason', String(moderationReason || moderationDetails?.reason || 'Запрошена ручная модерация.').slice(0,500));
+    if (moderationDetails) form.set('manual_review_details', JSON.stringify(moderationDetails));
+   }
    form.set('subdomain',deploySlug);
    // openAsBlob отдаёт файл потоково: архив до 100 МБ не читается целиком в память.
    form.set('file', await openAsBlob(archive, { type:'application/zip' }), 'site.zip');
